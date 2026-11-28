@@ -117,6 +117,11 @@ async function loadState() {
   else if (!pr.ok) alerts.push(["bad", `Printer problem: ${pr.status}. Orders will wait/fail until fixed.`]);
   else if (pr.virtual) alerts.push(["", `"${pr.name}" is not a real printer. Choose your actual printer in 'Printer & prices'.`]);
   if (!s.razorpay_key_id && !s.upi_id && s.counter_payment === "off") alerts.push(["bad", "No payment method set up."]);
+  const lic = state.licence || {};
+  if (lic.status === "suspended") alerts.push(["bad", lic.message + " Open the Subscription tab to pay."]);
+  else if (lic.status === "grace" || lic.status === "bill_due") alerts.push(["", lic.message + " See the Subscription tab."]);
+  if (lic.announcement) alerts.push(["", lic.announcement]);
+  renderSubscription();
   if (!state.mobile.ok && s.enable_tunnel) alerts.push(["", "Mobile data (4G/5G): " + state.mobile.text]);
   if (!s.accepting_orders) alerts.push(["", "You are NOT taking orders. Customers see a 'closed' message."]);
   const ab = $("alertBar");
@@ -248,6 +253,54 @@ $("changePin").addEventListener("click", async () => {
     await api("/api/admin/pin", { method: "POST", body: JSON.stringify({ current_pin: $("curPin").value, new_pin: $("newPin").value }) });
     $("curPin").value = $("newPin").value = ""; toast("PIN changed. Other devices were logged out.");
   } catch (ex) { toast(ex.message, 5000); }
+});
+
+// ── subscription (platform) ──
+const SUB_STATUS = { trial: ["Free trial", "printed"], active: ["Active", "printed"], bill_due: ["Bill ready", "queued"],
+  grace: ["Bill overdue", "awaiting_payment"], suspended: ["Orders paused", "failed"] };
+function renderSubscription() {
+  const lic = (state && state.licence) || {};
+  const [label, cls] = SUB_STATUS[lic.status] || ["Active", "printed"];
+  $("subStatus").innerHTML = `<span class="pill ${cls}">${label}</span> <span class="small">${esc(lic.message || "")}</span>`;
+  $("subBadge").hidden = !["grace", "suspended", "bill_due"].includes(lic.status);
+  const p = lic.plan || {};
+  $("subPlan").textContent = !p.plan_type ? "Connects to the QR Print Shop service the first time this PC is online."
+    : p.plan_type === "trial" ? `Free trial until ${new Date(p.trial_ends * 1000).toLocaleDateString()}.`
+    : p.plan_type === "monthly" ? `Monthly plan: ${rupees(p.monthly_fee_paise)} per month.`
+    : p.plan_type === "free" ? "Free plan." :
+      `Per-print plan: ${[p.per_side_bw_paise ? rupees(p.per_side_bw_paise) + " per B&W side" : "", p.per_side_color_paise ? rupees(p.per_side_color_paise) + " per colour side" : "",
+        p.commission_bp ? (p.commission_bp / 100) + "% of paid sales" : ""].filter(Boolean).join(" + ")}. Billed monthly.`;
+  const u = lic.this_month || {};
+  $("subUsage").innerHTML = [["Orders this month", u.orders || 0], ["B&W sides", u.bw_sides || 0], ["Colour sides", u.color_sides || 0],
+    ["Paid sales", rupees(u.paid_paise || 0)]].map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
+  $("subSynced").textContent = lic.synced_at ? "Last checked " + new Date(lic.synced_at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "Not connected yet";
+  $("subUrl").textContent = (state.platform && state.platform.url) || "the QR Print Shop service";
+  const bills = lic.bills || [];
+  $("subBills").innerHTML = bills.length ? bills.map((b) => `
+    <div class="order" style="grid-template-columns:1fr auto;margin-bottom:10px">
+      <div><div class="who">${esc(b.period)} · ${rupees(b.amount_paise)}</div>
+        <div class="msg">${(b.details && b.details.lines || []).map((l) => esc(l.label)).join(" · ")}</div>
+        <div class="msg">Due ${new Date(b.due_at * 1000).toLocaleDateString()} · orders pause after ${new Date(b.pause_at * 1000).toLocaleDateString()} if unpaid</div>
+        ${b.claimed ? `<div class="claimed">Payment sent - waiting for confirmation</div>` : `
+        <div class="btnrow" style="margin-top:8px"><input id="ref_${esc(b.period)}" placeholder="UPI reference / UTR" style="max-width:220px">
+          <button class="btn sm ok" data-claim="${esc(b.period)}">I have paid</button></div>`}</div>
+      <div class="qrbox">${b.upi ? `<img src="/api/admin/platform/bill-qr.png?period=${encodeURIComponent(b.period)}&t=${Date.now()}" alt="UPI QR" style="width:150px;height:150px">
+        <div class="muted small">Scan with any UPI app</div>` : `<div class="muted small">Ask the QR Print Shop team how to pay.</div>`}</div>
+    </div>`).join("") : `<div class="muted">No bills to pay. 🎉</div>`;
+}
+$("subBills").addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-claim]"); if (!b) return;
+  const ref = ($("ref_" + b.dataset.claim) || {}).value || "";
+  b.disabled = true;
+  try { await api("/api/admin/platform/claim", { method: "POST", body: JSON.stringify({ period: b.dataset.claim, ref }) });
+    toast("Sent. Orders keep working while it's being confirmed."); setTimeout(loadState, 1500); }
+  catch (ex) { toast(ex.message, 6000); b.disabled = false; }
+});
+$("subSync").addEventListener("click", async (e) => {
+  e.target.disabled = true;
+  try { const r = await api("/api/admin/platform/sync", { method: "POST" }); toast(r.ok ? "Up to date" : "Could not reach the service: " + r.status, 5000); await loadState(); }
+  catch (ex) { toast(ex.message); }
+  e.target.disabled = false;
 });
 
 // ── orders ──

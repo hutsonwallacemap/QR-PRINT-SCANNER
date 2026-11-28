@@ -62,6 +62,8 @@ class OrderService:
         self.razorpay_factory = lambda s: Razorpay(s.razorpay_key_id, s.razorpay_key_secret)
         self.print_output_dir: Optional[Path] = None  # tests: capture virtual-printer output
         self.worker_state = "idle"
+        from .cloud import load_licence
+        self.licence: Dict[str, Any] = load_licence()   # from the platform; fail-open if never synced
 
     # ── printer selection ─────────────────────────────────────────────
     def active_printer(self) -> str:
@@ -100,6 +102,14 @@ class OrderService:
         }
 
     # ── uploads ───────────────────────────────────────────────────────
+    def taking_orders(self) -> bool:
+        return bool(self.settings.data.accepting_orders and self.licence.get("can_take_orders", True))
+
+    def paused_message(self) -> str:
+        if not self.licence.get("can_take_orders", True):
+            return "This shop's online printing is paused right now. Please ask at the counter."
+        return "The shop is not taking orders right now. Please ask at the counter."
+
     def stage_upload(self, filename: str, src_file, max_bytes: int = MAX_FILE_MB * 1024 * 1024) -> StagedUpload:
         name = Path(filename or "document").name.strip() or "document"
         name = "".join(ch for ch in name if ch not in '<>:"/\\|?*\x00')[:120] or "document"
@@ -220,8 +230,8 @@ class OrderService:
 
     def create_order(self, items_req: List[Dict[str, Any]], customer_name: str, pay_method: str) -> Dict[str, Any]:
         s = self.settings.data
-        if not s.accepting_orders:
-            raise OrderError("The shop is not taking orders right now. Please ask at the counter.")
+        if not self.taking_orders():
+            raise OrderError(self.paused_message())
         built = self.build_items(items_req)
         subtotal = sum(i["amount_paise"] for i in built)
         amount = max(subtotal, _rupees_to_paise(s.min_order_amount)) if subtotal else 0

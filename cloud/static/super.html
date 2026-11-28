@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>QR Print Shop · Super Admin</title>
+<link rel="stylesheet" href="/super-static/super.css">
+</head>
+<body>
+<div id="login" class="login" hidden>
+  <form class="panel" id="loginForm">
+    <div class="brand"><span class="mark"></span>QR Print Shop</div>
+    <h1>Super admin</h1>
+    <p class="muted" id="loginHelp">Sign in to see every shop.</p>
+    <input id="password" type="password" autocomplete="current-password" placeholder="Password" required>
+    <div class="err" id="loginErr" hidden></div>
+    <button class="btn primary" id="loginBtn">Sign in</button>
+  </form>
+</div>
+
+<div id="shell" class="shell" hidden>
+  <aside class="side">
+    <div class="brand"><span class="mark"></span>QR Print Shop</div>
+    <nav id="nav">
+      <a href="#overview" data-view="overview">Overview</a>
+      <a href="#shops" data-view="shops">Shops <span class="count" id="navShops"></span></a>
+      <a href="#bills" data-view="bills">Bills <span class="count warn" id="navBills" hidden></span></a>
+      <a href="#settings" data-view="settings">Settings</a>
+    </nav>
+    <button class="btn ghost" id="logout">Sign out</button>
+  </aside>
+
+  <main class="main">
+    <!-- OVERVIEW -->
+    <section id="v-overview" class="view">
+      <header class="vh"><h2>Overview</h2><span class="muted" id="ovUpdated"></span></header>
+      <div class="kpis" id="kpis"></div>
+      <div class="grid2">
+        <div class="panel"><div class="ph"><h3>Orders · last 30 days</h3><span class="muted small">all shops</span></div><div id="chartOrders" class="chart"></div></div>
+        <div class="panel"><div class="ph"><h3>Shop sales · last 30 days</h3><span class="muted small">paid, ₹</span></div><div id="chartSales" class="chart"></div></div>
+      </div>
+      <div class="panel" id="attnPanel"><div class="ph"><h3>Needs your attention</h3></div><div id="attn"></div></div>
+    </section>
+
+    <!-- SHOPS -->
+    <section id="v-shops" class="view" hidden>
+      <header class="vh"><h2>Shops</h2>
+        <div class="filters">
+          <input id="shopSearch" placeholder="Search name, ID, phone">
+          <select id="shopFilter">
+            <option value="">All</option><option value="online">Online now</option><option value="trial">Trial</option>
+            <option value="active">Active</option><option value="due">Bill due / overdue</option><option value="suspended">Paused</option>
+          </select>
+        </div>
+      </header>
+      <div class="panel flush"><div class="tablewrap"><table id="shopTable"></table></div></div>
+    </section>
+
+    <!-- SHOP DETAIL -->
+    <section id="v-shop" class="view" hidden>
+      <header class="vh"><div><a href="#shops" class="back">← Shops</a><h2 id="sdName"></h2><div class="muted" id="sdSub"></div></div>
+        <div class="pills" id="sdPills"></div></header>
+      <div class="kpis" id="sdKpis"></div>
+      <div class="grid2">
+        <div class="panel"><div class="ph"><h3>Orders · last 30 days</h3></div><div id="sdChart" class="chart"></div></div>
+        <form class="panel form" id="planForm">
+          <div class="ph"><h3>Plan &amp; access</h3></div>
+          <label>Plan
+            <select id="pfType">
+              <option value="trial">Free trial</option><option value="per_print">Per print (commission)</option>
+              <option value="monthly">Monthly subscription</option><option value="free">Free (no bills)</option>
+            </select></label>
+          <div class="row" data-plan="monthly"><label>Monthly fee (₹)<input id="pfMonthly" type="number" min="0" step="1"></label></div>
+          <div class="row" data-plan="per_print">
+            <label>Per B&amp;W side (₹)<input id="pfBw" type="number" min="0" step="0.05"></label>
+            <label>Per colour side (₹)<input id="pfColor" type="number" min="0" step="0.05"></label>
+            <label>% of paid sales<input id="pfPct" type="number" min="0" step="0.1"></label>
+          </div>
+          <div class="row" data-plan="trial"><label>Trial days from today<input id="pfTrial" type="number" min="0" max="365" step="1"></label></div>
+          <label>Access
+            <select id="pfOverride">
+              <option value="">Follow bills (warn, then pause after grace)</option>
+              <option value="active">Always allow orders</option>
+              <option value="suspended">Pause now</option>
+            </select></label>
+          <label>Private notes<textarea id="pfNotes" rows="2" maxlength="2000"></textarea></label>
+          <div class="btnrow"><button class="btn primary">Save</button><span class="muted small" id="pfMsg"></span></div>
+        </form>
+      </div>
+      <div class="grid2">
+        <div class="panel"><div class="ph"><h3>Bills</h3></div><div id="sdBills"></div></div>
+        <div class="panel"><div class="ph"><h3>Shop setup</h3></div><dl class="facts" id="sdFacts"></dl></div>
+      </div>
+      <div class="panel flush"><div class="ph pad"><h3>Recent orders</h3><span class="muted small">no customer names or files ever leave the shop</span></div>
+        <div class="tablewrap"><table id="sdOrders"></table></div></div>
+      <div class="danger"><button class="btn ghost bad" id="sdDelete">Remove this shop</button>
+        <span class="muted small">For test installs. If the shop is still running, it re-registers as a new shop.</span></div>
+    </section>
+
+    <!-- BILLS -->
+    <section id="v-bills" class="view" hidden>
+      <header class="vh"><h2>Bills</h2>
+        <div class="filters"><select id="billFilter"><option value="due">Unpaid</option><option value="paid">Paid</option><option value="waived">Waived</option><option value="">All</option></select></div>
+      </header>
+      <div class="panel flush"><div class="tablewrap"><table id="billTable"></table></div></div>
+      <p class="muted small">Bills are created automatically for each finished month. Shops pay to your UPI ID; tap <b>Mark paid</b> when the money arrives.</p>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="v-settings" class="view" hidden>
+      <header class="vh"><h2>Settings</h2></header>
+      <form class="panel form narrow" id="setForm">
+        <div class="ph"><h3>Where shops pay you</h3></div>
+        <div class="row">
+          <label>Your UPI ID<input id="s_upi_id" placeholder="yourname@okaxis"></label>
+          <label>Name shown in UPI app<input id="s_upi_name"></label>
+        </div>
+        <div class="ph"><h3>New shops</h3></div>
+        <div class="row">
+          <label>Free trial (days)<input id="s_trial_days" type="number" min="0"></label>
+          <label>Plan after the trial
+            <select id="s_default_plan_type"><option value="per_print">Per print</option><option value="monthly">Monthly</option><option value="free">Free</option></select></label>
+        </div>
+        <div class="row">
+          <label>Monthly fee (₹)<input id="s_monthly" type="number" min="0"></label>
+          <label>Per B&amp;W side (₹)<input id="s_bw" type="number" min="0" step="0.05"></label>
+          <label>Per colour side (₹)<input id="s_color" type="number" min="0" step="0.05"></label>
+          <label>% of paid sales<input id="s_pct" type="number" min="0" step="0.1"></label>
+        </div>
+        <div class="ph"><h3>Bills</h3></div>
+        <div class="row">
+          <label>Due (days after month end)<input id="s_bill_due_days" type="number" min="0"></label>
+          <label>Grace before orders pause (days)<input id="s_grace_days" type="number" min="0"></label>
+        </div>
+        <div class="ph"><h3>Message to every shop</h3></div>
+        <label>Shown on every shop's dashboard (leave empty for none)<textarea id="s_announcement" rows="2" maxlength="500"></textarea></label>
+        <div class="btnrow"><button class="btn primary">Save settings</button><span class="muted small" id="setMsg"></span></div>
+      </form>
+    </section>
+  </main>
+</div>
+<div class="toast" id="toast" hidden></div>
+<script src="/super-static/super.js"></script>
+</body>
+</html>

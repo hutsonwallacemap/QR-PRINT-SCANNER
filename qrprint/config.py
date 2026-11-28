@@ -100,6 +100,7 @@ class Settings:
     # Permanent QR service (forwards <registry>/s/<shop_id> to this PC's current tunnel).
     registry_url: str = DEFAULT_REGISTRY_URL
     registry_secret: str = ""
+    cloud_cursor: float = 0.0          # last order change already reported to the platform
 
     # Security
     admin_pin_hash: str = ""
@@ -123,7 +124,7 @@ class Settings:
         return d
 
 
-SECRET_FIELDS = {"admin_pin_hash", "session_secret", "registry_secret"}
+SECRET_FIELDS = {"admin_pin_hash", "session_secret", "registry_secret", "cloud_cursor"}
 EDITABLE_FIELDS = {f.name for f in fields(Settings)} - SECRET_FIELDS
 
 

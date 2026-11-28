@@ -71,6 +71,7 @@ class Ctx:
         self.order_limiter = RateLimiter(20, 600)
         self.registry_status = ""
         self.tunnel_allowed = False  # set by run.py when the internet tunnel is started
+        self.cloud_status = ""       # last platform sync result: "ok" or an error
         self.started = time.time()
 
     def mobile_status(self) -> Dict[str, Any]:
@@ -209,7 +210,7 @@ def create_app(ctx: Ctx) -> FastAPI:
         caps = orders.printer_caps()
         return JSONResponse({
             "name": s.shop_name, "phone": s.shop_phone, "address": s.shop_address,
-            "has_logo": LOGO_PATH.exists(), "accepting_orders": s.accepting_orders,
+            "has_logo": LOGO_PATH.exists(), "accepting_orders": orders.taking_orders(),
             "prices": {"bw": s.price_bw, "color": s.price_color,
                        "bw_duplex": s.price_bw_duplex or s.price_bw,
                        "color_duplex": s.price_color_duplex or s.price_color,
@@ -234,8 +235,8 @@ def create_app(ctx: Ctx) -> FastAPI:
     # ── customer flow ──
     @app.post("/api/uploads")
     def upload(request: Request, file: UploadFile = File(...)):
-        if not S.data.accepting_orders:
-            raise HTTPException(403, "The shop is not taking orders right now.")
+        if not orders.taking_orders():
+            raise HTTPException(403, orders.paused_message())
         if not ctx.upload_limiter.hit(client_ip(request)):
             raise HTTPException(429, "Too many uploads. Please wait a few minutes.")
         up = orders.stage_upload(file.filename or "document", file.file)
@@ -399,6 +400,8 @@ def create_app(ctx: Ctx) -> FastAPI:
             "tunnel": {"status": ctx.tunnel.status, "url": ctx.tunnel.public_url},
             "registry_status": ctx.registry_status,
             "mobile": ctx.mobile_status(),
+            "licence": orders.licence,
+            "platform": {"url": s.registry_url, "status": ctx.cloud_status},
             "word_supported": documents.office_converter_available(),
             "worker": orders.worker_state,
             "paper_sizes": PAPER_SIZES,
@@ -537,6 +540,31 @@ def create_app(ctx: Ctx) -> FastAPI:
 
         threading.Thread(target=_bye, daemon=True).start()
         return {"ok": True}
+
+    @app.post("/api/admin/platform/sync")
+    def platform_sync(request: Request):
+        admin(request)
+        sync_registry(ctx)
+        return {"ok": ctx.cloud_status == "ok", "status": ctx.cloud_status, "licence": orders.licence}
+
+    @app.post("/api/admin/platform/claim")
+    def platform_claim(request: Request, body: Dict[str, Any]):
+        admin(request)
+        from . import cloud
+        try:
+            cloud.claim_paid(ctx, str(body.get("period", "")), str(body.get("ref", "")))
+        except Exception as exc:
+            raise HTTPException(400, f"Could not send: {exc}")
+        threading.Thread(target=sync_registry, args=(ctx,), daemon=True).start()
+        return {"ok": True}
+
+    @app.get("/api/admin/platform/bill-qr.png")
+    def platform_bill_qr(request: Request, period: str):
+        admin(request)
+        bill = next((b for b in orders.licence.get("bills", []) if b.get("period") == period and b.get("upi")), None)
+        if not bill:
+            raise HTTPException(404, "No UPI details for that bill.")
+        return Response(png_qr(bill["upi"], box=7), media_type="image/png", headers=NO_STORE)
 
     @app.post("/api/admin/razorpay-check")
     def razorpay_check(request: Request):
@@ -719,12 +747,16 @@ _sync_lock = threading.Lock()
 
 
 def sync_registry(ctx: Ctx) -> None:
+    """Every minute: report usage to the platform, get licence status, and keep the
+    permanent QR pointing at this PC's current tunnel address."""
+    from . import cloud
+
     s = ctx.settings.data
-    url = ctx.tunnel.public_url
-    if not (s.registry_url and s.shop_id and url) or s.public_url:
-        return
+    url = ""
+    if ctx.tunnel_allowed and ctx.tunnel.public_url and not s.public_url:
+        url = ctx.tunnel.public_url
     with _sync_lock:
-        if getattr(ctx, "dns_checked_url", None) != url:
+        if url and getattr(ctx, "dns_checked_url", None) != url:
             # Give public DNS a short head start so phones don't cache "not found".
             # This must never block the shop: if the DNS services can't be reached
             # from this network (blocked, no answer), send the address anyway.
@@ -733,8 +765,9 @@ def sync_registry(ctx: Ctx) -> None:
             if not dns_ready(url):
                 logger.warning("Could not confirm %s in public DNS within 45 s; updating the QR anyway", url)
             ctx.dns_checked_url = url
-        from .registry import send_heartbeat
-        err = send_heartbeat(s.registry_url, s.shop_id, url, s.registry_secret, s.shop_name)
-        ctx.registry_status = "ok" if not err else f"error: {err}"
-        if err:
-            logger.warning("Permanent QR update failed: %s", err)
+        err = cloud.sync(ctx, url)
+        ctx.cloud_status = "ok" if not err else err
+        if url:
+            ctx.registry_status = "ok" if not err else f"error: {err}"
+        if err and err != "not configured":
+            logger.warning("Platform sync failed: %s", err)

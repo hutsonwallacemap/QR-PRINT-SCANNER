@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS orders (
     created_at      REAL NOT NULL,
     paid_at         REAL,
     completed_at    REAL,
-    last_checked_at REAL
+    last_checked_at REAL,
+    updated_at      REAL NOT NULL DEFAULT 0     -- for syncing usage to the platform
 );
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
 CREATE INDEX IF NOT EXISTS idx_orders_day ON orders(day);
@@ -101,6 +102,11 @@ class Database:
         cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(items)").fetchall()}
         if "phase" not in cols:
             self._conn.execute("ALTER TABLE items ADD COLUMN phase INTEGER NOT NULL DEFAULT 0")
+        ocols = {r["name"] for r in self._conn.execute("PRAGMA table_info(orders)").fetchall()}
+        if "updated_at" not in ocols:
+            self._conn.execute("ALTER TABLE orders ADD COLUMN updated_at REAL NOT NULL DEFAULT 0")
+            self._conn.execute("UPDATE orders SET updated_at=created_at")
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_orders_updated ON orders(updated_at)")
 
     # ── low level ──
     def _exec(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
@@ -149,6 +155,7 @@ class Database:
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
+                order = {**order, "updated_at": time.time()}
                 cols = ",".join(order)
                 self._conn.execute(
                     f"INSERT INTO orders({cols}) VALUES({','.join('?' * len(order))})",
@@ -171,7 +178,7 @@ class Database:
             return
         sets = ", ".join(f"{k}=?" for k in fields)
         with self._lock:
-            self._exec(f"UPDATE orders SET {sets} WHERE id=?", [*fields.values(), order_id])
+            self._exec(f"UPDATE orders SET {sets}, updated_at=? WHERE id=?", [*fields.values(), time.time(), order_id])
             self._bump()
 
     def transition(self, order_id: str, from_statuses: Iterable[str], **fields: Any) -> bool:
@@ -184,8 +191,8 @@ class Database:
         sets = ", ".join(f"{k}=?" for k in fields)
         with self._lock:
             cur = self._exec(
-                f"UPDATE orders SET {sets} WHERE id=? AND status IN ({','.join('?' * len(froms))})",
-                [*fields.values(), order_id, *froms],
+                f"UPDATE orders SET {sets}, updated_at=? WHERE id=? AND status IN ({','.join('?' * len(froms))})",
+                [*fields.values(), time.time(), order_id, *froms],
             )
             changed = cur.rowcount > 0
             if changed:
@@ -256,6 +263,24 @@ class Database:
             "SELECT id FROM orders WHERE status='queued' ORDER BY COALESCE(paid_at, created_at) LIMIT 1"
         )
         return self.get_order(row["id"]) if row else None
+
+    def usage_since(self, since: float, limit: int = 300) -> List[Dict[str, Any]]:
+        """Order numbers for the platform (no customer names, no file names)."""
+        rows = self._all(
+            """
+            SELECT o.id AS order_id, o.token, o.day, o.created_at, o.status, o.pay_method, o.paid,
+                   o.amount_paise, o.updated_at,
+                   COALESCE(SUM(CASE WHEN i.color_mode='bw' THEN i.selected_pages*i.copies ELSE 0 END),0) AS bw_sides,
+                   COALESCE(SUM(CASE WHEN i.color_mode='color' THEN i.selected_pages*i.copies ELSE 0 END),0) AS color_sides,
+                   COALESCE(SUM(i.sheets),0) AS sheets, COUNT(i.id) AS files,
+                   MAX(CASE WHEN i.sides<>'one' THEN 1 ELSE 0 END) AS two_sided
+            FROM orders o LEFT JOIN items i ON i.order_id=o.id
+            WHERE o.updated_at > ?
+            GROUP BY o.id ORDER BY o.updated_at LIMIT ?
+            """,
+            [since, limit],
+        )
+        return [dict(r) for r in rows]
 
     def queue_ahead(self, order: Dict[str, Any]) -> int:
         """How many paid orders will print before this one."""
