@@ -4,6 +4,7 @@ Options:
   --no-browser    don't open the dashboard (used by Windows auto-start)
   --no-tunnel     local Wi-Fi only, no internet link
   --registry      also act as the permanent-QR registry server
+  --no-supervise  run without the watchdog (development)
 """
 
 from __future__ import annotations
@@ -48,6 +49,11 @@ def main() -> None:
     args = set(sys.argv[1:])
     open_browser = "--no-browser" not in args
     admin_url = f"http://localhost:{PORT}/admin"
+
+    # Normal start = watchdog that runs (and restarts) the real app as a child.
+    if "--worker" not in args and "--no-supervise" not in args and not port_in_use(PORT):
+        from qrprint.supervisor import supervise
+        sys.exit(supervise([a for a in sys.argv[1:]], PORT))
 
     if port_in_use(PORT):
         # Already running (e.g. auto-started) - just show the dashboard.

@@ -22,7 +22,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__, documents, printer
+from . import __version__, antivirus, documents, printer, totp, vault
 from .auth import (SESSION_COOKIE, SESSION_TTL, RateLimiter, SessionManager, check_pin, client_ip, hash_pin,
                    is_local_request, require_admin, valid_new_pin)
 from .config import (EDITABLE_FIELDS, INSTALL_DIR, LOGO_PATH, MAX_COPIES, MAX_FILE_MB, MAX_FILES_PER_ORDER,
@@ -72,6 +72,7 @@ class Ctx:
         self.registry_status = ""
         self.tunnel_allowed = False  # set by run.py when the internet tunnel is started
         self.cloud_status = ""       # last platform sync result: "ok" or an error
+        self.pending_totp = ""       # 2-step secret shown during setup, until confirmed
         self.started = time.time()
 
     def mobile_status(self) -> Dict[str, Any]:
@@ -126,6 +127,7 @@ class QuoteReq(BaseModel):
 class OrderReq(QuoteReq):
     customer_name: str = ""
     pay_method: str = "online"
+    client_ref: str = ""
 
 
 class RzpVerify(BaseModel):
@@ -140,6 +142,7 @@ class ClaimPaid(BaseModel):
 
 class PinReq(BaseModel):
     pin: str
+    code: str = ""
 
 
 class ChangePin(BaseModel):
@@ -169,6 +172,13 @@ def create_app(ctx: Ctx) -> FastAPI:
 
     def admin(request: Request) -> None:
         require_admin(request, ctx.sessions)
+
+    def audit(request: Optional[Request], action: str, order_id: str = "", detail: str = "",
+              actor: str = "shopkeeper") -> None:
+        try:
+            ctx.db.add_audit(actor, action, order_id, detail, client_ip(request) if request else "")
+        except Exception:
+            logger.exception("audit failed")
 
     @app.exception_handler(OrderError)
     async def _order_error(_: Request, exc: OrderError):
@@ -240,15 +250,18 @@ def create_app(ctx: Ctx) -> FastAPI:
         if not ctx.upload_limiter.hit(client_ip(request)):
             raise HTTPException(429, "Too many uploads. Please wait a few minutes.")
         up = orders.stage_upload(file.filename or "document", file.file)
-        return {"upload_id": up.id, "filename": up.filename, "pages": up.pages, "kind": up.kind}
+        return {"upload_id": up.id, "filename": up.filename, "pages": up.pages, "kind": up.kind,
+                "warnings": up.warnings}
 
     @app.get("/api/uploads/{upload_id}/preview.png")
-    def upload_preview(upload_id: str, page: int = 1):
+    def upload_preview(upload_id: str, page: int = 1, size: int = 360):
         up = orders.get_upload(upload_id)
         if not up:
             raise HTTPException(404, "Upload not found")
         try:
-            data = documents.thumbnail_png(up.print_path, max(0, min(page, up.pages) - 1))
+            with vault.plain_copy(up.print_path) as plain:
+                data = documents.thumbnail_png(plain, max(0, min(page, up.pages) - 1),
+                                               max_side=max(120, min(size, 1000)))
         except Exception:
             raise HTTPException(500, "Preview failed")
         return Response(data, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
@@ -261,7 +274,8 @@ def create_app(ctx: Ctx) -> FastAPI:
     def create_order(request: Request, body: OrderReq):
         if not ctx.order_limiter.hit(client_ip(request)):
             raise HTTPException(429, "Too many orders. Please ask at the counter.")
-        order = orders.create_order([i.model_dump() for i in body.items], body.customer_name, body.pay_method)
+        order = orders.create_order([i.model_dump() for i in body.items], body.customer_name, body.pay_method,
+                                    body.client_ref)
         return order_payload(order, include_key=True)
 
     def load_order(order_id: str, k: str) -> Dict[str, Any]:
@@ -358,9 +372,18 @@ def create_app(ctx: Ctx) -> FastAPI:
         if not ctx.login_limiter.hit(ip):
             raise HTTPException(429, "Too many wrong attempts. Wait 5 minutes.")
         if not check_pin(body.pin, S.data.admin_pin_hash):
+            audit(request, "login_failed", detail="wrong PIN")
             raise HTTPException(401, "Wrong PIN.")
+        # 2-step login for every device except the shop PC itself (so a lost phone never locks the shop out)
+        if S.data.admin_totp_enabled and not is_local_request(request):
+            if not body.code:
+                raise HTTPException(401, "totp_required")
+            if not totp.verify(S.data.admin_totp_secret, body.code):
+                audit(request, "login_failed", detail="wrong 2-step code")
+                raise HTTPException(401, "Wrong 6-digit code. Use the newest code in your authenticator app.")
         ctx.login_limiter.reset(ip)
         _start_session(response)
+        audit(request, "login")
         return {"ok": True}
 
     @app.post("/api/admin/logout")
@@ -378,6 +401,7 @@ def create_app(ctx: Ctx) -> FastAPI:
         if err:
             raise HTTPException(400, err)
         S.update(admin_pin_hash=hash_pin(body.new_pin))
+        audit(request, "pin_changed")
         ctx.sessions.revoke_all()
         _start_session(response)
         return {"ok": True}
@@ -403,7 +427,10 @@ def create_app(ctx: Ctx) -> FastAPI:
             "licence": orders.licence,
             "platform": {"url": s.registry_url, "status": ctx.cloud_status},
             "word_supported": documents.office_converter_available(),
+            "security": {"totp": S.data.admin_totp_enabled, "virus_scan": S.data.virus_scan,
+                         "virus_scanner": bool(antivirus.scanner()), "allow_file_view": S.data.allow_file_view},
             "worker": orders.worker_state,
+            "printer_problem": orders.printer_problem,
             "paper_sizes": PAPER_SIZES,
             "autostart": autostart_status(),
         }, headers=NO_STORE)
@@ -412,7 +439,8 @@ def create_app(ctx: Ctx) -> FastAPI:
     def admin_orders(request: Request, rev: int = -1, day: str = ""):
         admin(request)
         if rev == ctx.db.revision and not day:
-            return JSONResponse({"rev": rev, "changed": False}, headers=NO_STORE)
+            return JSONResponse({"rev": rev, "changed": False, "printer_problem": orders.printer_problem},
+                                headers=NO_STORE)
         d = day or today()
         rows = ctx.db.list_orders(limit=300, day=d)
         for o in rows:
@@ -421,40 +449,53 @@ def create_app(ctx: Ctx) -> FastAPI:
                 it.pop("stored_path", None)
                 it.pop("print_path", None)
         return JSONResponse({"rev": ctx.db.revision, "changed": True, "day": d, "orders": rows,
+                             "printer_problem": orders.printer_problem,
                              "summary": ctx.db.day_summary(d)}, headers=NO_STORE)
 
     @app.post("/api/admin/orders/{order_id}/confirm-payment")
     def admin_confirm(request: Request, order_id: str, body: ConfirmPay):
         admin(request)
         orders.admin_confirm_payment(order_id, body.ref)
+        audit(request, "payment_confirmed", order_id, body.ref)
         return {"ok": True}
 
     @app.post("/api/admin/orders/{order_id}/print")
     def admin_print(request: Request, order_id: str):
         admin(request)
         orders.admin_print(order_id)
+        audit(request, "print_requested", order_id)
         return {"ok": True}
 
     @app.post("/api/admin/orders/{order_id}/flip-done")
     def admin_flip(request: Request, order_id: str):
         admin(request)
         orders.admin_flip_done(order_id)
+        audit(request, "backs_requested", order_id)
         return {"ok": True}
 
     @app.post("/api/admin/orders/{order_id}/cancel")
     def admin_cancel(request: Request, order_id: str):
         admin(request)
         orders.admin_cancel(order_id)
+        audit(request, "order_cancelled", order_id)
         return {"ok": True}
 
     @app.get("/api/admin/items/{item_id}/file")
     def admin_file(request: Request, item_id: str):
         admin(request)
+        if not S.data.allow_file_view:
+            audit(request, "file_view_blocked", detail=item_id)
+            raise HTTPException(403, "Opening customer files is turned off in Security settings.")
         row = ctx.db.get_item(item_id)
         if not row or not Path(row["stored_path"]).exists():
             raise HTTPException(404, "File no longer available (deleted for privacy).")
-        return FileResponse(row["stored_path"], filename=row["filename"],
-                            content_disposition_type="inline")
+        audit(request, "file_viewed", row["order_id"], row["filename"])
+        import mimetypes
+        name = row["filename"]
+        media = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        safe = "".join(ch if ch.isalnum() or ch in " ._-" else "_" for ch in name)[:120]
+        return Response(vault.read_bytes(Path(row["stored_path"])), media_type=media,
+                        headers={**NO_STORE, "Content-Disposition": f'inline; filename="{safe}"'})
 
     @app.post("/api/admin/settings")
     def admin_settings(request: Request, body: Dict[str, Any]):
@@ -472,7 +513,8 @@ def create_app(ctx: Ctx) -> FastAPI:
                     changes[k] = round(max(0.0, min(float(changes[k]), 10000.0)), 2)
                 except (TypeError, ValueError):
                     raise HTTPException(400, f"{k} must be a number.")
-        for k in ("auto_print", "accepting_orders", "enable_tunnel", "manual_duplex_reverse"):
+        for k in ("auto_print", "accepting_orders", "enable_tunnel", "manual_duplex_reverse", "virus_scan",
+                  "allow_file_view"):
             if k in changes:
                 changes[k] = bool(changes[k])
         for k in ("shop_name", "shop_phone", "shop_address", "upi_id", "upi_payee_name", "public_url",
@@ -519,6 +561,8 @@ def create_app(ctx: Ctx) -> FastAPI:
                 not changes["public_url"].startswith(("http://", "https://")):
             raise HTTPException(400, "Public URL must start with https://")
         S.update(**changes)
+        if changes:
+            audit(request, "settings_changed", detail=", ".join(sorted(k for k in changes if "secret" not in k)))
         if any(k in changes for k in ("shop_id", "registry_url", "shop_name")):
             ctx.registry_status = ""
             threading.Thread(target=sync_registry, args=(ctx,), daemon=True).start()
@@ -529,6 +573,7 @@ def create_app(ctx: Ctx) -> FastAPI:
         """Close the app from the dashboard (no Task Manager needed, e.g. before an update)."""
         admin(request)
         logger.info("Closed from the dashboard")
+        audit(request, "app_closed")
 
         def _bye() -> None:
             time.sleep(0.8)  # let this response reach the browser
@@ -540,6 +585,40 @@ def create_app(ctx: Ctx) -> FastAPI:
 
         threading.Thread(target=_bye, daemon=True).start()
         return {"ok": True}
+
+    @app.post("/api/admin/2fa/start")
+    def twofa_start(request: Request):
+        admin(request)
+        secret = totp.new_secret()
+        ctx.pending_totp = secret
+        link = totp.uri(secret, S.data.shop_name or "Print Shop")
+        import base64
+        return {"secret": secret, "qr": "data:image/png;base64," + base64.b64encode(png_qr(link, box=6)).decode()}
+
+    @app.post("/api/admin/2fa/enable")
+    def twofa_enable(request: Request, body: Dict[str, Any]):
+        admin(request)
+        secret = getattr(ctx, "pending_totp", "")
+        if not secret or not totp.verify(secret, str(body.get("code", ""))):
+            raise HTTPException(400, "That code didn't match. Type the 6 digits your app shows right now.")
+        S.update(admin_totp_secret=secret, admin_totp_enabled=True)
+        ctx.pending_totp = ""
+        audit(request, "2step_enabled")
+        return {"ok": True}
+
+    @app.post("/api/admin/2fa/disable")
+    def twofa_disable(request: Request, body: Dict[str, Any]):
+        admin(request)
+        if not check_pin(str(body.get("pin", "")), S.data.admin_pin_hash):
+            raise HTTPException(401, "PIN is wrong.")
+        S.update(admin_totp_enabled=False, admin_totp_secret="")
+        audit(request, "2step_disabled")
+        return {"ok": True}
+
+    @app.get("/api/admin/audit")
+    def audit_log(request: Request, limit: int = 300, order_id: str = ""):
+        admin(request)
+        return JSONResponse({"entries": ctx.db.list_audit(max(1, min(limit, 2000)), order_id)}, headers=NO_STORE)
 
     @app.post("/api/admin/platform/sync")
     def platform_sync(request: Request):

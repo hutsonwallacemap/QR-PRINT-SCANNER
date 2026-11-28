@@ -192,3 +192,22 @@ input:focus, select:focus { border-color: var(--brand); box-shadow: 0 0 0 3px va
 .pagemode button.on { border-color: var(--brand); background: var(--brand-soft); color: var(--brand); }
 .flipbox { background: var(--warn-soft); color: #78350f; border-radius: 10px; padding: 10px 12px; margin-top: 8px; font-size: .88rem; }
 .flipbox ol { margin: 4px 0 0; padding-left: 1.2em; }
+
+.netbanner { position: sticky; top: 0; z-index: 7; background: var(--warn-soft); color: #92400e; text-align: center;
+  padding: 8px 12px; font-weight: 600; font-size: .9rem; }
+
+.fwarn { margin-top: 6px; font-size: .8rem; color: #92400e; background: var(--warn-soft); border-radius: 8px; padding: 4px 8px; }
+.thumbbtn { width: 100%; height: 100%; border: 0; padding: 0; background: none; cursor: pointer; position: relative; display: block; }
+.thumbbtn span { position: absolute; left: 0; right: 0; bottom: 0; background: rgba(15,23,42,.7); color: #fff; font-size: .65rem; font-weight: 700; padding: 2px 0; }
+.viewer { position: fixed; inset: 0; z-index: 60; background: #0f172a; color: #fff; display: grid; grid-template-rows: auto 1fr auto; }
+.vbar { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 14px; }
+.vtitle { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vpage { display: grid; place-items: center; overflow: auto; padding: 8px; }
+.vpage img { max-width: 100%; max-height: 100%; background: #fff; box-shadow: 0 6px 30px rgba(0,0,0,.4); }
+.vnav { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); }
+.vnav .btn { color: #fff; } .vnav .btn:disabled { opacity: .3; }
+
+.acttable { border-collapse: collapse; width: 100%; font-size: .85rem; }
+.acttable th, .acttable td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.acttable th { font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.acttable tr.hl td { background: var(--warn-soft); }

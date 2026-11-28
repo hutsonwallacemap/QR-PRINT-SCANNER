@@ -14,11 +14,11 @@ import secrets
 import shutil
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import documents, printer
+from . import antivirus, documents, printer, vault
 from .config import FILES_DIR, VIRTUAL_PRINT_DIR, MAX_COPIES, MAX_FILE_MB, MAX_FILES_PER_ORDER, PAPER_SIZES, SettingsStore
 from .db import Database, today
 from .payments import PaymentError, Razorpay
@@ -43,6 +43,7 @@ class StagedUpload:
     pages: int
     kind: str
     created: float
+    warnings: List[str] = field(default_factory=list)
 
 
 def _rupees_to_paise(r: float) -> int:
@@ -62,6 +63,7 @@ class OrderService:
         self.razorpay_factory = lambda s: Razorpay(s.razorpay_key_id, s.razorpay_key_secret)
         self.print_output_dir: Optional[Path] = None  # tests: capture virtual-printer output
         self.worker_state = "idle"
+        self.printer_problem: Optional[Dict[str, Any]] = None   # set while the queue is held
         from .cloud import load_licence
         self.licence: Dict[str, Any] = load_licence()   # from the platform; fail-open if never synced
 
@@ -116,7 +118,7 @@ class OrderService:
         ext = Path(name).suffix.lower()
         if ext not in documents.ALL_EXT:
             raise OrderError("This file type can't be printed. Use PDF, photos (JPG/PNG), Word or TXT.")
-        uid = secrets.token_hex(10)
+        uid = secrets.token_hex(16)   # 128-bit: unguessable upload IDs
         folder = self.files_dir / uid
         folder.mkdir(parents=True)
         stored = folder / f"original{ext}"
@@ -133,15 +135,28 @@ class OrderService:
                     out.write(chunk)
             if size == 0:
                 raise OrderError("This file is empty.")
+            # 1) virus scan BEFORE anything opens the file (Word, PDF engine)
+            if self.settings.data.virus_scan:
+                verdict = antivirus.scan(stored)
+                if verdict == antivirus.THREAT or not stored.exists():   # Defender may remove it itself
+                    raise OrderError("Windows Defender found a virus in this file, so it was not accepted. "
+                                     "Please scan your phone or use another copy of the file.")
+            # 2) convert + check every page
             print_path = documents.prepare_for_print(stored)
-            pages, kind = documents.inspect(print_path)
+            pages, kind, warnings = documents.inspect(print_path)
+            # 3) keep only encrypted copies on disk
+            if print_path != stored:
+                print_path = vault.encrypt_file(print_path)
+            stored = vault.encrypt_file(stored)
+            if print_path.suffix != vault.SUFFIX:
+                print_path = stored
         except documents.DocumentError as exc:
             shutil.rmtree(folder, ignore_errors=True)
             raise OrderError(str(exc))
         except Exception:
             shutil.rmtree(folder, ignore_errors=True)
             raise
-        up = StagedUpload(uid, name, folder, stored, print_path, pages, kind, time.time())
+        up = StagedUpload(uid, name, folder, stored, print_path, pages, kind, time.time(), warnings)
         with self._uploads_lock:
             self._uploads[uid] = up
         return up
@@ -228,8 +243,15 @@ class OrderService:
         return {"online": online, "razorpay": s.razorpay_enabled, "upi": s.upi_enabled and not s.razorpay_enabled,
                 "counter": counter}
 
-    def create_order(self, items_req: List[Dict[str, Any]], customer_name: str, pay_method: str) -> Dict[str, Any]:
+    def create_order(self, items_req: List[Dict[str, Any]], customer_name: str, pay_method: str,
+                     client_ref: str = "") -> Dict[str, Any]:
         s = self.settings.data
+        client_ref = "".join(ch for ch in (client_ref or "") if ch.isalnum() or ch == "-")[:64]
+        if client_ref:
+            # Same checkout sent twice (double tap, refresh, weak network retry): same order.
+            existing = self.db.order_by_client_ref(client_ref)
+            if existing:
+                return existing
         if not self.taking_orders():
             raise OrderError(self.paused_message())
         built = self.build_items(items_req)
@@ -252,7 +274,7 @@ class OrderService:
             "id": order_id, "access_key": secrets.token_urlsafe(18), "token": token, "day": today(),
             "customer_name": (customer_name or "").strip()[:60], "status": "awaiting_payment",
             "pay_method": method, "paid": 0, "amount_paise": amount, "printer_name": self.active_printer(),
-            "message": "", "created_at": now,
+            "message": "", "created_at": now, "client_ref": client_ref,
         }
         if method == "razorpay":
             try:
@@ -280,7 +302,16 @@ class OrderService:
                 "copies": it["copies"], "orientation": it["orientation"], "paper_size": it["paper_size"],
                 "sheets": it["sheets"], "amount_paise": it["amount_paise"],
             })
-        self.db.insert_order(order, items_rows)
+        try:
+            self.db.insert_order(order, items_rows)
+        except Exception:
+            # Lost a race with an identical request: return the order that won.
+            existing = self.db.order_by_client_ref(client_ref) if client_ref else None
+            if existing:
+                return existing
+            raise
+        self.db.add_audit("customer", "order_placed", order_id,
+                          f"token {token}, {len(items_rows)} file(s), {method}, Rs {amount / 100:.2f}")
         with self._uploads_lock:  # files now belong to the order
             for it in built:
                 self._uploads.pop(it["upload"].id, None)
@@ -399,6 +430,7 @@ class OrderService:
 
     # ── background work ───────────────────────────────────────────────
     def start(self) -> None:
+        vault.sweep_tmp()   # decrypted copies left by a crash or power cut
         # A crash mid-print must not cause a silent duplicate print on restart.
         for o in self.db.orders_with_status(["printing"]):
             self.db.update_order(o["id"], status="failed",
@@ -414,14 +446,41 @@ class OrderService:
         self._stop.set()
         self._wake.set()
 
+    def printer_problem_for(self, order: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """A printer this order needs that is offline / out of paper / jammed, else None."""
+        for target in sorted({self.printer_for(it["color_mode"] == "color") for it in order["items"]
+                              if it["status"] != "printed"}):
+            info = printer.printer_info(target)
+            if info is None:
+                return {"name": target, "status": "Not installed on this PC"}
+            if not info.get("ok", True):
+                return {"name": target, "status": str(info.get("status", "Problem"))}
+        return None
+
     def _print_loop(self) -> None:
         while not self._stop.is_set():
             order = self.db.next_queued()
             if not order:
                 self.worker_state = "idle"
+                self.printer_problem = None
                 self._wake.wait(2)
                 self._wake.clear()
                 continue
+            problem = self.printer_problem_for(order)
+            if problem:
+                # Don't fail the job: keep it (and everything behind it) safely queued
+                # until the shopkeeper fixes the printer, then print automatically.
+                if self.printer_problem != problem:
+                    self.printer_problem = problem
+                    logger.warning("Printer problem, holding queue: %s - %s", problem["name"], problem["status"])
+                msg = "Waiting for the printer (" + problem["status"] + ") - your order is safe and prints automatically"
+                if order["message"] != msg:
+                    self.db.update_order(order["id"], message=msg)
+                self.worker_state = f"waiting for printer: {problem['status']}"
+                self._wake.wait(5)
+                self._wake.clear()
+                continue
+            self.printer_problem = None
             self.print_order(order)
 
     def print_order(self, order: Dict[str, Any]) -> None:
@@ -473,11 +532,12 @@ class OrderService:
                 if not indices:  # e.g. 1-page file "2-sided": nothing for side 2
                     self.db.update_item(it["id"], status="printed", phase=0)
                     continue
-                sent = printer.print_document(
-                    Path(it["print_path"]), target, spec,
-                    job_title=f"Token {order['token']} - {it['filename']}" + (f" (side {side})" if side else ""),
-                    output_file=out_file, on_progress=progress,
-                )
+                with vault.plain_copy(Path(it["print_path"])) as plain:   # readable only while printing
+                    sent = printer.print_document(
+                        plain, target, spec,
+                        job_title=f"Token {order['token']} - {it['filename']}" + (f" (side {side})" if side else ""),
+                        output_file=out_file, on_progress=progress,
+                    )
                 if side == 1 and printer.manual_duplex_sequences(
                         documents.parse_page_range(it["page_range"], it["total_pages"]), it["copies"])[1]:
                     # Fronts done: the shopkeeper turns the stack over, then presses "Print backs".
@@ -495,9 +555,12 @@ class OrderService:
                 self.db.update_item(it["id"], status="failed", error=msg[:300])
                 failed.append(msg)
         if failed:
+            self.db.add_audit("system", "print_failed", oid, "; ".join(failed)[:300])
             self.db.update_order(oid, status="failed", completed_at=time.time(),
                                  message="Print problem - the shopkeeper has been alerted")
         else:
+            used = sorted({self.printer_for(it["color_mode"] == "color") for it in order["items"]})
+            self.db.add_audit("system", "printed", oid, " + ".join(used))
             self.db.update_order(oid, status="printed", completed_at=time.time(),
                                  message="Printed - collect it at the counter")
 
@@ -533,7 +596,10 @@ class OrderService:
             for it in self.db.get_items(o["id"]):
                 shutil.rmtree(Path(it["stored_path"]).parent, ignore_errors=True)
             self.db.update_order(o["id"], files_deleted=1)
-        # 4) Forget uploads that never became orders.
+            self.db.add_audit("system", "files_deleted", o["id"], "automatic privacy clean-up")
+        # 4) Keep the activity log for 6 months.
+        self.db.purge_audit(now - 180 * 86400)
+        # 5) Forget uploads that never became orders.
         with self._uploads_lock:
             stale = [u for u in self._uploads.values() if now - u.created > UPLOAD_TTL]
             for u in stale:

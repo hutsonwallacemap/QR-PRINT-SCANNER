@@ -25,6 +25,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from qrprint import totp
+
 from . import billing
 from .db import DB
 
@@ -96,6 +98,7 @@ class ClaimIn(BaseModel):
 
 class LoginIn(BaseModel):
     password: str
+    code: str = ""
 
 
 def create_app(db: Optional[DB] = None) -> FastAPI:
@@ -232,7 +235,22 @@ def create_app(db: Optional[DB] = None) -> FastAPI:
     @app.get("/api/super/session")
     def session(request: Request):
         return {"logged_in": _valid_token(request.cookies.get(COOKIE, "")),
-                "configured": bool(os.environ.get("SUPERADMIN_PASSWORD"))}
+                "configured": bool(os.environ.get("SUPERADMIN_PASSWORD")),
+                "two_step": bool(os.environ.get("SUPERADMIN_TOTP_SECRET", "").strip())}
+
+    @app.get("/api/super/two-step-setup")
+    def two_step_setup(request: Request):
+        """A fresh secret + QR for the owner to put in Vercel as SUPERADMIN_TOTP_SECRET (not stored here)."""
+        admin(request)
+        import base64
+        import io
+
+        import qrcode
+        secret = totp.new_secret()
+        buf = io.BytesIO()
+        qrcode.make(totp.uri(secret, "Super admin")).save(buf, format="PNG")
+        return JSONResponse({"secret": secret, "qr": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode(),
+                             "enabled": bool(os.environ.get("SUPERADMIN_TOTP_SECRET", "").strip())}, headers=NO_STORE)
 
     @app.post("/api/super/login")
     def login(request: Request, body: LoginIn, response: Response):
@@ -247,6 +265,13 @@ def create_app(db: Optional[DB] = None) -> FastAPI:
         if not hmac.compare_digest(body.password.encode(), pw.encode()):
             db.execute("INSERT INTO login_attempts(ip, at) VALUES(?,?)", [ip, now])
             raise HTTPException(401, "Wrong password.")
+        tfa = os.environ.get("SUPERADMIN_TOTP_SECRET", "").strip()
+        if tfa:
+            if not body.code:
+                raise HTTPException(401, "totp_required")
+            if not totp.verify(tfa, body.code):
+                db.execute("INSERT INTO login_attempts(ip, at) VALUES(?,?)", [ip, now])
+                raise HTTPException(401, "Wrong 6-digit code.")
         response.set_cookie(COOKIE, _make_token(), max_age=SESSION_HOURS * 3600, httponly=True,
                             samesite="strict", secure=request.url.scheme == "https", path="/")
         return {"ok": True}

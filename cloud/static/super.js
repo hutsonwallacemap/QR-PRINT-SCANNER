@@ -37,9 +37,12 @@ async function showLogin() {
 }
 $("loginForm").addEventListener("submit", async (e) => {
   e.preventDefault(); $("loginErr").hidden = true;
-  try { await api("/api/super/login", { method: "POST", body: JSON.stringify({ password: $("password").value }) });
-    $("password").value = ""; start(); }
-  catch (ex) { $("loginErr").textContent = ex.message; $("loginErr").hidden = false; }
+  try { await api("/api/super/login", { method: "POST", body: JSON.stringify({ password: $("password").value, code: $("code").value.trim() }) });
+    $("password").value = ""; $("code").value = ""; start(); }
+  catch (ex) {
+    if (ex.message === "totp_required") { $("code").hidden = false; $("code").focus(); ex.message = "Enter the 6-digit code from your authenticator app."; }
+    $("loginErr").textContent = ex.message; $("loginErr").hidden = false;
+  }
 });
 $("logout").addEventListener("click", async () => { await api("/api/super/logout", { method: "POST" }).catch(() => {}); showLogin(); });
 
@@ -172,6 +175,9 @@ async function loadShop(id) {
     <dt>Payments</dt><dd>${esc([st.razorpay ? "Razorpay" : "", st.upi ? "UPI" : "", st.counter && st.counter !== "off" ? "Cash (" + st.counter + ")" : ""].filter(Boolean).join(", ") || "—")}</dd>
     <dt>2-sided</dt><dd>${esc(st.duplex_mode || "—")}</dd>
     <dt>Taking orders</dt><dd>${st.accepting_orders === false ? "No (paused by shop)" : "Yes"}</dd>
+    <dt>Security</dt><dd>${st.two_step ? "2-step login on" : "2-step login off"} · ${st.virus_scan === false ? "virus scan off" : "virus scan on"}</dd>
+    <dt>Printer now</dt><dd>${info.printer_problem ? "⚠ " + esc(info.printer_problem.name) + ": " + esc(info.printer_problem.status) + " (orders waiting)" : "OK"}</dd>
+    <dt>App restarts</dt><dd>${esc(info.restarts ?? 0)} since last start-up</dd>
     <dt>Joined</dt><dd>${date(s.first_seen)}</dd>
     <dt>App version</dt><dd>${esc(s.version || "—")}</dd>`;
   // orders
@@ -242,7 +248,13 @@ async function loadSettings() {
   ["upi_id", "upi_name", "trial_days", "default_plan_type", "bill_due_days", "grace_days", "announcement"].forEach((k) => ($("s_" + k).value = s[k] ?? ""));
   Object.entries(SET_MAP).forEach(([id, [k, div]]) => ($(id).value = Number(s[k] || 0) / div));
   $("setMsg").textContent = "";
+  try { const ss = await (await fetch("/api/super/session")).json(); $("tsState").textContent = ss.two_step ? "On" : "Off"; } catch {}
 }
+$("tsMake").addEventListener("click", async () => {
+  try { const r = await api("/api/super/two-step-setup");
+    $("tsQr").src = r.qr; $("tsKey").textContent = r.secret; $("tsBox").hidden = false; }
+  catch (ex) { toast(ex.message); }
+});
 $("setForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const body = {};

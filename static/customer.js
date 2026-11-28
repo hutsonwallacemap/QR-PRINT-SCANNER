@@ -11,6 +11,8 @@ let current = null;        // {id, k}
 let order = null;
 let pollTimer = null;
 let razorpayLoaded = null;
+let checkoutRef = null;   // one id per checkout attempt (see placeOrder)
+let pollFails = 0;
 
 function toast(msg, ms = 3200) {
   const t = $("toast");
@@ -19,11 +21,23 @@ function toast(msg, ms = 3200) {
 }
 function showErr(id, msg) { const e = $(id); e.textContent = msg || ""; e.hidden = !msg; }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function api(path, opts = {}) {
-  const res = await fetch(path, { headers: opts.body && !(opts.body instanceof FormData) ? { "Content-Type": "application/json" } : {}, ...opts });
+  let res;
+  try {
+    res = await fetch(path, { headers: opts.body && !(opts.body instanceof FormData) ? { "Content-Type": "application/json" } : {}, ...opts });
+  } catch {
+    const err = new Error("Weak internet connection. Retrying…");
+    err.network = true;
+    throw err;
+  }
   let data = null;
   try { data = await res.json(); } catch { /* non-json */ }
-  if (!res.ok) throw new Error((data && (typeof data.detail === "string" ? data.detail : "Please check your choices")) || `Error ${res.status}`);
+  if (!res.ok) {
+    const err = new Error((data && (typeof data.detail === "string" ? data.detail : "Please check your choices")) || `Error ${res.status}`);
+    err.network = res.status >= 502 && res.status <= 504;   // tunnel / gateway hiccup
+    throw err;
+  }
   return data;
 }
 
@@ -109,24 +123,39 @@ async function shrinkPhoto(file) {
   }
 }
 
-function upload(item) {
+function upload(item, attempt = 1) {
+  const MAX = 4;
   const fd = new FormData();
   fd.append("file", item.file, item.name);
   const xhr = new XMLHttpRequest();
   xhr.open("POST", "/api/uploads");
-  xhr.upload.onprogress = (e) => { if (e.lengthComputable) { item.progress = e.loaded / e.total; renderFiles(); } };
+  xhr.timeout = 180000;
+  xhr.upload.onprogress = (e) => { if (e.lengthComputable) { item.progress = e.loaded / e.total; item.note = ""; renderFiles(); } };
+  const retry = (why) => {
+    if (attempt >= MAX) {
+      item.status = "error"; item.error = why + " Tap ✕ and add the file again, or try on the shop Wi-Fi.";
+      renderFiles(); return;
+    }
+    item.progress = 0; item.note = `Weak connection - retrying (${attempt}/${MAX - 1})…`; renderFiles();
+    setTimeout(() => upload(item, attempt + 1), [2000, 5000, 10000][attempt - 1] || 10000);
+  };
   xhr.onload = () => {
     let data = {};
     try { data = JSON.parse(xhr.responseText); } catch {}
     if (xhr.status === 200) {
-      Object.assign(item, { status: "ready", upload_id: data.upload_id, pages: data.pages, name: data.filename });
+      Object.assign(item, { status: "ready", upload_id: data.upload_id, pages: data.pages, name: data.filename,
+        warnings: data.warnings || [], note: "" });
+      renderFiles();
+    } else if (xhr.status >= 502 && xhr.status <= 504 || xhr.status === 0) {
+      retry("The shop's connection dropped.");
     } else {
       item.status = "error";
       item.error = (data && typeof data.detail === "string") ? data.detail : "Upload failed. Try again.";
+      renderFiles();
     }
-    renderFiles();
   };
-  xhr.onerror = () => { item.status = "error"; item.error = "Network problem. Check Wi-Fi and try again."; renderFiles(); };
+  xhr.onerror = () => retry("Network problem.");
+  xhr.ontimeout = () => retry("Upload took too long.");
   xhr.send(fd);
 }
 
@@ -140,7 +169,7 @@ function renderFiles() {
   list.innerHTML = files.map((f) => {
     let meta = "", body = "";
     if (f.status === "uploading") {
-      meta = f.progress < 1 ? `Uploading ${Math.round(f.progress * 100)}%` : "Checking file…";
+      meta = f.note || (f.progress < 1 ? `Uploading ${Math.round(f.progress * 100)}%` : "Checking every page…");
       body = `<div class="bar"><div style="width:${Math.round(f.progress * 100)}%"></div></div>`;
     } else if (f.status === "error") {
       body = `<div class="ferr">${esc(f.error)}</div>`;
@@ -156,7 +185,12 @@ function renderFiles() {
             <input id="r_${f.key}" data-key="${f.key}" class="rangeIn" placeholder="e.g. 1-3, 5" value="${esc(f.range)}" inputmode="text"></div>`;
       }
     }
-    const thumb = f.status === "ready" ? `<img src="/api/uploads/${f.upload_id}/preview.png" alt="" loading="lazy">` : fileIcon(f.name);
+    if (f.status === "ready" && f.warnings && f.warnings.length) {
+      body += f.warnings.map((w) => `<div class="fwarn">⚠ ${esc(w)}</div>`).join("");
+    }
+    const thumb = f.status === "ready"
+      ? `<button class="thumbbtn" data-view="${f.key}" aria-label="Preview pages of ${esc(f.name)}"><img src="/api/uploads/${f.upload_id}/preview.png" alt="" loading="lazy"><span>Preview</span></button>`
+      : fileIcon(f.name);
     return `<div class="file"><div class="thumb">${thumb}</div>
       <div><div class="fname">${esc(f.name)}</div><div class="fmeta">${esc(meta)}</div>${body}</div>
       <button class="x" data-del="${f.key}" aria-label="Remove">✕</button></div>`;
@@ -164,6 +198,7 @@ function renderFiles() {
   list.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", () => {
     files = files.filter((f) => f.key !== b.dataset.del); renderFiles();
   }));
+  list.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => openViewer(b.dataset.view)));
   list.querySelectorAll("[data-mode]").forEach((b) => b.addEventListener("click", () => {
     const f = files.find((x) => x.key === b.dataset.key); if (!f) return;
     f.mode = b.dataset.mode;
@@ -184,6 +219,32 @@ function renderFiles() {
 
 // "All pages" unless the customer picked "Choose pages" and typed something
 const rangeOf = (f) => (f.mode === "custom" && f.range.trim()) ? f.range.trim() : "all";
+
+// ── page-by-page preview before paying ──
+let viewer = null;
+function openViewer(key) {
+  const f = files.find((x) => x.key === key); if (!f) return;
+  viewer = { f, page: 1 };
+  $("viewer").hidden = false; document.body.style.overflow = "hidden";
+  showViewerPage();
+}
+function showViewerPage() {
+  const { f, page } = viewer;
+  $("vTitle").textContent = f.name;
+  $("vPage").textContent = `Page ${page} of ${f.pages}`;
+  $("vImg").src = `/api/uploads/${f.upload_id}/preview.png?page=${page}&size=900`;
+  $("vPrev").disabled = page <= 1; $("vNext").disabled = page >= f.pages;
+}
+function closeViewer() { viewer = null; $("viewer").hidden = true; document.body.style.overflow = ""; }
+$("vPrev").addEventListener("click", () => { if (viewer && viewer.page > 1) { viewer.page--; showViewerPage(); } });
+$("vNext").addEventListener("click", () => { if (viewer && viewer.page < viewer.f.pages) { viewer.page++; showViewerPage(); } });
+$("vClose").addEventListener("click", closeViewer);
+document.addEventListener("keydown", (e) => {
+  if (!viewer) return;
+  if (e.key === "Escape") closeViewer();
+  if (e.key === "ArrowRight") $("vNext").click();
+  if (e.key === "ArrowLeft") $("vPrev").click();
+});
 
 // client-side page-range count (server re-checks everything)
 function countRange(spec, total) {
@@ -296,8 +357,20 @@ async function placeOrder(method, btn) {
   const label = btn.textContent;
   btn.disabled = true; btn.textContent = "Please wait…";
   try {
-    const o = await api("/api/orders", { method: "POST", body: JSON.stringify({
-      items: itemsPayload(), customer_name: $("custName").value.trim(), pay_method: method }) });
+    // Same checkout id on every retry/double tap -> the shop creates ONE order, never two.
+    checkoutRef = checkoutRef || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
+    const body = JSON.stringify({ items: itemsPayload(), customer_name: $("custName").value.trim(),
+      pay_method: method, client_ref: checkoutRef });
+    let o;
+    for (let attempt = 1; ; attempt++) {
+      try { o = await api("/api/orders", { method: "POST", body }); break; }
+      catch (e) {
+        if (!e.network || attempt >= 4) throw e;
+        btn.textContent = `Weak connection - retrying (${attempt}/3)…`;
+        await sleep([2000, 4000, 8000][attempt - 1]);
+      }
+    }
+    checkoutRef = null;
     current = { id: o.id, k: o.access_key };
     localStorage.setItem(STORE_KEY, JSON.stringify({ ...current, t: Date.now() }));
     files = []; renderFiles();
@@ -484,9 +557,11 @@ async function poll() {
   if (!current) return;
   try {
     order = await api(`/api/orders/${current.id}?k=${encodeURIComponent(current.k)}`);
+    pollFails = 0; $("netBanner").hidden = true;
     renderStatus();
   } catch (e) {
-    if (/not found/i.test(e.message)) { forget(); }
+    if (/not found/i.test(e.message)) { forget(); return; }
+    if (++pollFails >= 2) $("netBanner").hidden = false;
   }
 }
 function startPolling() { stopPolling(); pollTimer = setInterval(poll, 2500); }
