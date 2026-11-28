@@ -73,18 +73,26 @@ def main() -> None:
         def on_url(url: str) -> None:
             threading.Thread(target=sync_registry, args=(ctx,), daemon=True).start()
 
-        def heartbeat() -> None:
-            tick = 0
+        def watchdog() -> None:
             while True:
                 time.sleep(15)
-                tick += 1
                 tunnel.start(PORT, on_url)  # restarts cloudflared within 15 s if it died
-                if tick % 4 == 0:           # refresh the permanent QR every minute
-                    sync_registry(ctx)
 
         ctx.tunnel_allowed = True
         tunnel.start(PORT, on_url)
-        threading.Thread(target=heartbeat, daemon=True).start()
+        threading.Thread(target=watchdog, daemon=True).start()
+
+    def platform_loop() -> None:
+        # Report usage + refresh licence + permanent QR, every minute (also on Wi-Fi-only shops).
+        time.sleep(5)
+        while True:
+            try:
+                sync_registry(ctx)
+            except Exception:
+                log.exception("Platform sync crashed")
+            time.sleep(60)
+
+    threading.Thread(target=platform_loop, daemon=True).start()
 
     log.info("Customers on this Wi-Fi: http://%s:%d   Shop dashboard: %s", local_ip(), PORT, admin_url)
     if open_browser:

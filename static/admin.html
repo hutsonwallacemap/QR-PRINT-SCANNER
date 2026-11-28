@@ -43,6 +43,7 @@
     <button data-tab="payments">Payments</button>
     <button data-tab="qr">QR code &amp; poster</button>
     <button data-tab="reports">Reports</button>
+    <button data-tab="subscription">Subscription <span class="badge" id="subBadge" hidden>!</span></button>
     <button data-tab="security">Security</button>
   </nav>
 
@@ -190,6 +191,25 @@
       <a class="btn primary block" id="repCsv">Download CSV (Excel)</a>
     </div>
     <div class="orders" id="repOrders"></div>
+  </section>
+
+  <!-- SUBSCRIPTION -->
+  <section class="page tab" id="tab-subscription" hidden>
+    <div class="grid2">
+      <div class="card">
+        <h3 class="card-title">Your QR Print Shop plan</h3>
+        <div id="subStatus" style="margin:6px 0 10px"></div>
+        <div id="subPlan" class="muted small"></div>
+        <div class="stats" id="subUsage" style="margin-top:14px"></div>
+        <div class="btnrow"><button class="btn outline" id="subSync">Check now</button><span class="muted small" id="subSynced"></span></div>
+      </div>
+      <div class="card">
+        <h3 class="card-title">Bills</h3>
+        <div id="subBills"></div>
+      </div>
+    </div>
+    <p class="muted small" style="max-width:720px">Every minute this app reports to <span id="subUrl"></span>: shop name and phone,
+      printer status, prices, and order numbers (pages, amount, paid or not). Customer names and files are never sent.</p>
   </section>
 
   <!-- SECURITY -->
