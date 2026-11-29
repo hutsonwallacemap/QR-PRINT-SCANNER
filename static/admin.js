@@ -64,8 +64,17 @@ $("authForm").addEventListener("submit", async (e) => {
       if (pin !== $("pin2").value.trim()) throw new Error("The two PINs don't match.");
       await api("/api/admin/setup", { method: "POST", body: JSON.stringify({ pin }) });
     } else {
-      await api("/api/admin/login", { method: "POST", body: JSON.stringify({ pin }) });
+      try {
+        await api("/api/admin/login", { method: "POST", body: JSON.stringify({ pin, code: $("code").value.trim() }) });
+      } catch (ex) {
+        if (ex.message === "totp_required") {
+          $("codeWrap").hidden = false; $("code").focus();
+          throw new Error("Enter the 6-digit code from your authenticator app.");
+        }
+        throw ex;
+      }
     }
+    $("code").value = ""; $("codeWrap").hidden = true;
     $("pin").value = $("pin2").value = "";
     startApp();
   } catch (ex) { err.textContent = ex.message; err.hidden = false; }
@@ -78,6 +87,7 @@ $("tabs").addEventListener("click", (e) => {
   document.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("on", x === b));
   document.querySelectorAll(".tab").forEach((t) => (t.hidden = t.id !== "tab-" + b.dataset.tab));
   if (b.dataset.tab === "reports") loadReport();
+  if (b.dataset.tab === "activity") loadActivity();
   if (b.dataset.tab === "qr") $("qrImg").src = "/api/qr.png?t=" + Date.now();
 });
 
@@ -122,6 +132,11 @@ async function loadState() {
   else if (lic.status === "grace" || lic.status === "bill_due") alerts.push(["", lic.message + " See the Subscription tab."]);
   if (lic.announcement) alerts.push(["", lic.announcement]);
   renderSubscription();
+  const sec = state.security || {};
+  $("tfaOff").hidden = !!sec.totp; $("tfaOn").hidden = !sec.totp;
+  $("virus_scan").checked = !!sec.virus_scan; $("allow_file_view").checked = !!sec.allow_file_view;
+  $("avInfo").textContent = sec.virus_scanner ? "Uses Windows Defender, built into Windows." :
+    "Windows Defender isn't available on this PC (another antivirus may be installed). Uploads are still checked page by page.";
   if (!state.mobile.ok && s.enable_tunnel) alerts.push(["", "Mobile data (4G/5G): " + state.mobile.text]);
   if (!s.accepting_orders) alerts.push(["", "You are NOT taking orders. Customers see a 'closed' message."]);
   const ab = $("alertBar");
@@ -255,6 +270,61 @@ $("changePin").addEventListener("click", async () => {
   } catch (ex) { toast(ex.message, 5000); }
 });
 
+// ── printer problem: queue is held, nothing fails ──
+let lastProblem = "";
+function showPrinterProblem(p) {
+  const key = p ? p.name + "|" + p.status : "";
+  if (key === lastProblem) return;
+  lastProblem = key;
+  const bar = $("printerBar");
+  if (!p) { bar.hidden = true; toast("Printer is ready again - printing the waiting orders"); return; }
+  bar.hidden = false;
+  bar.innerHTML = `<b>Printer needs you:</b> ${esc(p.name)} - ${esc(p.status)}. Orders are waiting safely and will print by themselves once it's fixed (load paper, clear the jam, switch it on, check the cable).`;
+  beep(); setTimeout(beep, 700);
+  if ("Notification" in window && Notification.permission === "granted") new Notification("Printer needs attention", { body: `${p.name}: ${p.status}` });
+}
+
+// ── security: 2-step login, file settings ──
+$("tfaStart").addEventListener("click", async () => {
+  try { const r = await api("/api/admin/2fa/start", { method: "POST" });
+    $("tfaQr").src = r.qr; $("tfaKey").textContent = r.secret.replace(/(.{4})/g, "$1 ").trim();
+    $("tfaSetup").hidden = false; $("tfaStart").hidden = true; $("tfaCode").focus(); }
+  catch (ex) { toast(ex.message); }
+});
+$("tfaConfirm").addEventListener("click", async () => {
+  try { await api("/api/admin/2fa/enable", { method: "POST", body: JSON.stringify({ code: $("tfaCode").value }) });
+    toast("2-step login is on"); $("tfaSetup").hidden = true; $("tfaStart").hidden = false; $("tfaCode").value = ""; loadState(); }
+  catch (ex) { toast(ex.message, 6000); }
+});
+$("tfaOffBtn").addEventListener("click", async () => {
+  try { await api("/api/admin/2fa/disable", { method: "POST", body: JSON.stringify({ pin: $("tfaPin").value }) });
+    $("tfaPin").value = ""; toast("2-step login is off"); loadState(); }
+  catch (ex) { toast(ex.message, 5000); }
+});
+$("virus_scan").addEventListener("change", (e) => saveSettings({ virus_scan: e.target.checked }, e.target.checked ? "Virus scan on" : "Virus scan off"));
+$("allow_file_view").addEventListener("change", (e) => saveSettings({ allow_file_view: e.target.checked },
+  e.target.checked ? "Customer files can be opened (logged)" : "Customer files can't be opened from the dashboard"));
+
+// ── activity log ──
+const ACT = {
+  login: "Logged in", login_failed: "Login failed", pin_changed: "PIN changed", "2step_enabled": "2-step login turned on",
+  "2step_disabled": "2-step login turned off", order_placed: "Order placed", payment_confirmed: "Payment confirmed",
+  print_requested: "Print / reprint pressed", backs_requested: "Backs printed (pages turned)", order_cancelled: "Order cancelled",
+  printed: "Printed", print_failed: "Print failed", files_deleted: "Files deleted", file_viewed: "Customer file opened",
+  file_view_blocked: "Tried to open a file (blocked)", settings_changed: "Settings changed", app_closed: "App closed",
+};
+async function loadActivity() {
+  try {
+    const d = await api("/api/admin/audit?limit=400");
+    $("actTable").innerHTML = `<thead><tr><th>When</th><th>Who</th><th>What</th><th>Token</th><th>Details</th><th>From</th></tr></thead><tbody>` +
+      d.entries.map((e) => `<tr class="${e.action === "file_viewed" || e.action.endsWith("failed") ? "hl" : ""}">
+        <td>${esc(new Date(e.ts * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }))}</td>
+        <td>${esc(e.actor)}</td><td>${esc(ACT[e.action] || e.action)}</td><td>${e.token ? "#" + esc(e.token) : ""}</td>
+        <td>${esc(e.detail)}</td><td class="muted">${esc(e.ip)}</td></tr>`).join("") + "</tbody>";
+  } catch (ex) { toast(ex.message); }
+}
+$("actRefresh").addEventListener("click", loadActivity);
+
 // ── subscription (platform) ──
 const SUB_STATUS = { trial: ["Free trial", "printed"], active: ["Active", "printed"], bill_due: ["Bill ready", "queued"],
   grace: ["Bill overdue", "awaiting_payment"], suspended: ["Orders paused", "failed"] };
@@ -316,6 +386,7 @@ function needsAttention(o) {
 async function loadOrders() {
   let data;
   try { data = await api(`/api/admin/orders?rev=${rev}`); } catch { return; }
+  showPrinterProblem(data.printer_problem);
   if (!data.changed) return;
   rev = data.rev;
   ordersCache = data.orders;

@@ -25,6 +25,14 @@
         "dev_platform.py"
       ],
       "port": 8701
+    },
+    {
+      "name": "cloudflare-dev",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "worker/dev-server.js"
+      ],
+      "port": 8702
     }
   ]
 }

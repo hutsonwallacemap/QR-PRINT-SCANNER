@@ -17,6 +17,7 @@
   </div>
 </header>
 
+<div class="netbanner" id="netBanner" hidden>Connection lost - reconnecting… Your order is saved at the shop.</div>
 <main class="wrap">
   <div id="closed" class="card notice" hidden>
     <div class="big-ico">⏸️</div>
@@ -170,6 +171,11 @@
   </section>
 </main>
 
+<div class="viewer" id="viewer" hidden role="dialog" aria-modal="true" aria-labelledby="vTitle">
+  <div class="vbar"><div class="vtitle" id="vTitle"></div><button class="x" id="vClose" aria-label="Close preview">✕</button></div>
+  <div class="vpage"><img id="vImg" alt="Page preview"></div>
+  <div class="vnav"><button class="btn ghost" id="vPrev">‹ Back</button><span id="vPage"></span><button class="btn ghost" id="vNext">Next ›</button></div>
+</div>
 <div class="toast" id="toast" hidden></div>
 <script src="/static/customer.js"></script>
 </body>

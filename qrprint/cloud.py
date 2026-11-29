@@ -1,4 +1,4 @@
-"""Shop side of the platform: report usage every minute, receive licence status.
+"""Shop side of the platform: report usage every 5 minutes, receive licence status.
 
 What is sent: shop name/phone/address, app version, printer names + status,
 price and payment-mode summary, and per-order NUMBERS (token, time, status,
@@ -77,7 +77,10 @@ def build_payload(ctx, target_url: str = "") -> Dict[str, Any]:
             "printers": printers[:10],
             "settings": {"price_bw": s.price_bw, "price_color": s.price_color, "razorpay": s.razorpay_enabled,
                          "upi": s.upi_enabled, "counter": s.counter_payment, "duplex_mode": s.duplex_mode,
-                         "accepting_orders": s.accepting_orders, "auto_print": s.auto_print},
+                         "accepting_orders": s.accepting_orders, "auto_print": s.auto_print,
+                         "two_step": s.admin_totp_enabled, "virus_scan": s.virus_scan},
+            "printer_problem": ctx.orders.printer_problem,
+            "restarts": int(__import__("os").environ.get("QRPRINT_RESTARTS", "0") or 0),
         },
         "orders": [{k: o[k] for k in ("order_id", "token", "day", "created_at", "status", "pay_method", "paid",
                                        "amount_paise", "bw_sides", "color_sides", "sheets", "files", "two_sided")}

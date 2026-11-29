@@ -116,6 +116,7 @@ def _word_com_to_pdf(src: Path, dst: Path) -> bool:
         word = win32com.client.DispatchEx("Word.Application")
         word.Visible = False
         word.DisplayAlerts = 0
+        word.AutomationSecurity = 3   # msoAutomationSecurityForceDisable: customer macros never run
         doc = word.Documents.Open(
             str(src), ConfirmConversions=False, ReadOnly=True, AddToRecentFiles=False,
             PasswordDocument="__none__",  # password-protected files fail instead of prompting
@@ -223,33 +224,66 @@ def prepare_for_print(src: Path) -> Path:
 
 # ── Inspection ────────────────────────────────────────────────────────
 
-def inspect(print_path: Path) -> Tuple[int, str]:
-    """Validate the file actually opens and return (page_count, kind)."""
+# Paper sizes in PDF points (1/72 inch), portrait.
+PAPER_PT = {"A4": (595, 842), "A3": (842, 1191), "A5": (420, 595), "Letter": (612, 792), "Legal": (612, 1008)}
+
+
+def _size_name(w: float, h: float) -> str:
+    a, b = sorted((w, h))
+    for name, (pw, ph) in PAPER_PT.items():
+        if abs(a - pw) <= pw * 0.03 and abs(b - ph) <= ph * 0.03:
+            return name
+    return f"{a / 72 * 25.4:.0f}×{b / 72 * 25.4:.0f} mm"
+
+
+def inspect(print_path: Path) -> Tuple[int, str, List[str]]:
+    """Check the WHOLE file before the customer pays: it opens, every page renders,
+    and nothing will surprise them. Returns (page_count, kind, warnings)."""
     ext = print_path.suffix.lower()
+    warnings: List[str] = []
     if ext in IMAGE_EXT:
         try:
             with Image.open(print_path) as img:
                 img.verify()
             with Image.open(print_path) as img:
                 frames = getattr(img, "n_frames", 1) if ext in {".tif", ".tiff"} else 1
-            return frames, "image"
+                w, h = img.size
+                img.load()  # decode fully: catches truncated photos
         except Exception:
             raise DocumentError("This image is damaged or not a real image file.")
+        if max(w, h) < 1000:
+            warnings.append(f"Low-resolution photo ({w}×{h}). It may look blurry when printed on A4.")
+        return frames, "image", warnings
     if ext in PDF_EXT:
         try:
             with fitz.open(print_path) as doc:
                 if doc.needs_pass:
                     raise DocumentError("This PDF is password-protected. Please remove the password and try again.")
                 n = doc.page_count
+                if n <= 0:
+                    raise DocumentError("This PDF has no pages.")
+                if n > 500:
+                    raise DocumentError("This PDF has more than 500 pages. Please split it or ask at the counter.")
+                sizes = {}
+                for i in range(n):
+                    try:
+                        page = doc.load_page(i)
+                        # tiny render: proves the page can be drawn (fonts, images, broken streams)
+                        page.get_pixmap(matrix=fitz.Matrix(0.04, 0.04), alpha=False)
+                    except Exception:
+                        raise DocumentError(f"Page {i + 1} of this PDF is damaged and can't be printed. "
+                                            "Please re-save or re-export the PDF and try again.")
+                    name = _size_name(page.rect.width, page.rect.height)
+                    sizes[name] = sizes.get(name, 0) + 1
         except DocumentError:
             raise
         except Exception:
             raise DocumentError("This PDF is damaged and can't be opened.")
-        if n <= 0:
-            raise DocumentError("This PDF has no pages.")
-        if n > 500:
-            raise DocumentError("This PDF has more than 500 pages. Please split it or ask at the counter.")
-        return n, "pdf"
+        other = {k: v for k, v in sizes.items() if k != "A4"}
+        if other:
+            desc = ", ".join(f"{v} page{'s' if v > 1 else ''} {k}" for k, v in other.items())
+            warnings.append(f"Not A4 size ({desc}). These pages will be resized to fit the paper.")
+        return n, "pdf", warnings
     raise DocumentError(f"File type '{ext}' is not supported.")
 
 

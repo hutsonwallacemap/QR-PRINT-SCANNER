@@ -1,0 +1,26 @@
+# QR Print Shop platform on Cloudflare Workers (free plan).
+# Deploy:  npx wrangler login   (once, opens your browser)
+#          npx wrangler deploy
+# Then add secrets in the Cloudflare dashboard (see src/index.js).
+
+name = "qr-print-platform"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Admin panel files (super.html / .css / .js). Served free and unlimited by Cloudflare;
+# /super itself goes through the Worker so it can add security headers.
+[assets]
+directory = "./public"
+binding = "ASSETS"
+html_handling = "none"   # serve super.html as-is (otherwise Cloudflare redirects it and /super comes out empty)
+
+# Database connector to Supabase (created by setup-db-login.js; holds the login, not this file).
+# Workers can't connect to Supabase's pooler directly (its TLS certificate is from Supabase's own CA).
+[[hyperdrive]]
+binding = "HYPERDRIVE"
+id = "e2225cb729f64eafb72aaae00ffd3c3c"
+localConnectionString = "postgresql://postgres:postgres@127.0.0.1:5433/postgres"   # wrangler dev only (test database)
+
+[observability]
+enabled = true

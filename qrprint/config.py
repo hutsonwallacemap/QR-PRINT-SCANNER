@@ -45,7 +45,9 @@ for _d in (DATA_DIR, FILES_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
 PORT = int(os.environ.get("QRPRINT_PORT", "8500"))
-DEFAULT_REGISTRY_URL = os.environ.get("QRPRINT_REGISTRY_URL", "https://qr-print-scanner-alpha.vercel.app")
+DEFAULT_REGISTRY_URL = os.environ.get("QRPRINT_REGISTRY_URL", "https://qr-print-platform.qr-print-platform.workers.dev")
+# Earlier builds used the Vercel platform. Same database, so shops move over keeping their ID and link.
+OLD_REGISTRY_URLS = {"https://qr-print-scanner-alpha.vercel.app"}
 
 # ── Limits ────────────────────────────────────────────────────────────
 
@@ -90,8 +92,12 @@ class Settings:
     counter_payment: str = "confirm"
     payment_timeout_minutes: int = 30
 
-    # Privacy
+    # Privacy & security
     file_retention_minutes: int = 60
+    virus_scan: bool = True            # Windows Defender scan of every upload
+    allow_file_view: bool = True       # shopkeeper may open customer files from the dashboard (logged)
+    admin_totp_secret: str = ""        # 2-step login (authenticator app)
+    admin_totp_enabled: bool = False
 
     # Public access
     public_url: str = ""               # fixed URL (own domain / named tunnel). Empty = auto
@@ -118,13 +124,14 @@ class Settings:
     def public_view(self) -> Dict[str, Any]:
         """Settings safe to send to the logged-in admin page (no secrets)."""
         d = asdict(self)
-        for k in ("razorpay_key_secret", "admin_pin_hash", "session_secret", "registry_secret"):
+        for k in ("razorpay_key_secret", "admin_pin_hash", "session_secret", "registry_secret", "admin_totp_secret"):
             d.pop(k, None)
         d["razorpay_secret_set"] = bool(self.razorpay_key_secret)
         return d
 
 
-SECRET_FIELDS = {"admin_pin_hash", "session_secret", "registry_secret", "cloud_cursor"}
+SECRET_FIELDS = {"admin_pin_hash", "session_secret", "registry_secret", "cloud_cursor",
+                 "admin_totp_secret", "admin_totp_enabled"}
 EDITABLE_FIELDS = {f.name for f in fields(Settings)} - SECRET_FIELDS
 
 
@@ -146,6 +153,9 @@ class SettingsStore:
                 # Keep a copy of the unreadable file instead of silently losing it.
                 self.path.replace(self.path.with_suffix(".corrupt.json"))
         changed = False
+        if str(s.registry_url or "").rstrip("/") in OLD_REGISTRY_URLS:
+            s.registry_url = DEFAULT_REGISTRY_URL
+            changed = True
         if not s.session_secret:
             s.session_secret = secrets.token_hex(32)
             changed = True

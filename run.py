@@ -4,6 +4,7 @@ Options:
   --no-browser    don't open the dashboard (used by Windows auto-start)
   --no-tunnel     local Wi-Fi only, no internet link
   --registry      also act as the permanent-QR registry server
+  --no-supervise  run without the watchdog (development)
 """
 
 from __future__ import annotations
@@ -49,6 +50,11 @@ def main() -> None:
     open_browser = "--no-browser" not in args
     admin_url = f"http://localhost:{PORT}/admin"
 
+    # Normal start = watchdog that runs (and restarts) the real app as a child.
+    if "--worker" not in args and "--no-supervise" not in args and not port_in_use(PORT):
+        from qrprint.supervisor import supervise
+        sys.exit(supervise([a for a in sys.argv[1:]], PORT))
+
     if port_in_use(PORT):
         # Already running (e.g. auto-started) - just show the dashboard.
         if open_browser:
@@ -83,14 +89,16 @@ def main() -> None:
         threading.Thread(target=watchdog, daemon=True).start()
 
     def platform_loop() -> None:
-        # Report usage + refresh licence + permanent QR, every minute (also on Wi-Fi-only shops).
+        # Report usage + refresh licence + keep the permanent QR alive, every 5 minutes (also on
+        # Wi-Fi-only shops). A new tunnel address is reported at once (on_url). 5 min keeps ~250 shops
+        # inside the free Cloudflare plan (100,000 requests/day).
         time.sleep(5)
         while True:
             try:
                 sync_registry(ctx)
             except Exception:
                 log.exception("Platform sync crashed")
-            time.sleep(60)
+            time.sleep(300)
 
     threading.Thread(target=platform_loop, daemon=True).start()
 

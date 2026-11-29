@@ -14,6 +14,7 @@
     <h1>Super admin</h1>
     <p class="muted" id="loginHelp">Sign in to see every shop.</p>
     <input id="password" type="password" autocomplete="current-password" placeholder="Password" required>
+    <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6-digit code" hidden>
     <div class="err" id="loginErr" hidden></div>
     <button class="btn primary" id="loginBtn">Sign in</button>
   </form>
@@ -137,6 +138,20 @@
         <label>Shown on every shop's dashboard (leave empty for none)<textarea id="s_announcement" rows="2" maxlength="500"></textarea></label>
         <div class="btnrow"><button class="btn primary">Save settings</button><span class="muted small" id="setMsg"></span></div>
       </form>
+      <div class="panel form narrow">
+        <div class="ph"><h3>2-step login for this panel</h3><span class="muted small" id="tsState"></span></div>
+        <p class="muted small" style="margin:0">Adds a 6-digit code from an authenticator app after your password.</p>
+        <div class="btnrow"><button class="btn" id="tsMake" type="button">Create a 2-step key</button></div>
+        <div id="tsBox" hidden>
+          <ol class="small" style="padding-left:1.2em;margin:0">
+            <li>Scan this QR with your authenticator app.</li>
+            <li>In your hosting settings (Cloudflare: Worker → Settings → Variables and Secrets) add the secret <b>SUPERADMIN_TOTP_SECRET</b> = the key below, then deploy.</li>
+            <li>From then on, sign-in asks for the 6-digit code.</li>
+          </ol>
+          <img id="tsQr" alt="2-step QR" style="width:180px;height:180px;background:#fff;border-radius:8px">
+          <code id="tsKey" style="overflow-wrap:anywhere"></code>
+        </div>
+      </div>
     </section>
   </main>
 </div>

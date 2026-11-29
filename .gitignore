@@ -12,3 +12,9 @@ build/
 dist/
 platform.db
 qr_registry.json
+node_modules/
+.devdb/
+.wrangler/
+.dev.vars
+db-login.hash
+db-login.ready

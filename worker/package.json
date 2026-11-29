@@ -1,0 +1,21 @@
+{
+  "name": "qr-print-platform",
+  "private": true,
+  "description": "QR Print Shop platform on Cloudflare Workers: permanent QR links, shop sync, billing, super admin panel.",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "dev": "node dev-server.js",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "postgres": "3.4.7",
+    "qrcode-generator": "2.0.4"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.5.16",
+    "@electric-sql/pglite-socket": "0.2.19",
+    "vitest": "5.1.0",
+    "wrangler": "4.162.0"
+  }
+}

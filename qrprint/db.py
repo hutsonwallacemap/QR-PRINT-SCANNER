@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS orders (
     paid_at         REAL,
     completed_at    REAL,
     last_checked_at REAL,
-    updated_at      REAL NOT NULL DEFAULT 0     -- for syncing usage to the platform
+    updated_at      REAL NOT NULL DEFAULT 0,    -- for syncing usage to the platform
+    client_ref      TEXT NOT NULL DEFAULT ''     -- one checkout attempt on the customer's phone
 );
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
 CREATE INDEX IF NOT EXISTS idx_orders_day ON orders(day);
@@ -59,6 +60,17 @@ CREATE TABLE IF NOT EXISTS items (
     phase           INTEGER NOT NULL DEFAULT 0      -- manual 2-sided: 1 = fronts printed
 );
 CREATE INDEX IF NOT EXISTS idx_items_order ON items(order_id);
+
+CREATE TABLE IF NOT EXISTS audit (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts       REAL NOT NULL,
+    actor    TEXT NOT NULL,      -- shopkeeper | customer | system
+    action   TEXT NOT NULL,
+    order_id TEXT NOT NULL DEFAULT '',
+    detail   TEXT NOT NULL DEFAULT '',
+    ip       TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit(ts);
 
 CREATE TABLE IF NOT EXISTS counters (
     name  TEXT PRIMARY KEY,
@@ -107,6 +119,11 @@ class Database:
             self._conn.execute("ALTER TABLE orders ADD COLUMN updated_at REAL NOT NULL DEFAULT 0")
             self._conn.execute("UPDATE orders SET updated_at=created_at")
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_orders_updated ON orders(updated_at)")
+        ocols = {r["name"] for r in self._conn.execute("PRAGMA table_info(orders)").fetchall()}
+        if "client_ref" not in ocols:
+            self._conn.execute("ALTER TABLE orders ADD COLUMN client_ref TEXT NOT NULL DEFAULT ''")
+        self._conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_client_ref ON orders(client_ref) "
+                           "WHERE client_ref <> ''")
 
     # ── low level ──
     def _exec(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
@@ -264,6 +281,24 @@ class Database:
         )
         return self.get_order(row["id"]) if row else None
 
+    # -- audit log --
+    def add_audit(self, actor: str, action: str, order_id: str = "", detail: str = "", ip: str = "") -> None:
+        with self._lock:
+            self._exec("INSERT INTO audit(ts, actor, action, order_id, detail, ip) VALUES(?,?,?,?,?,?)",
+                       [time.time(), actor, action, order_id or "", (detail or "")[:300], ip or ""])
+
+    def list_audit(self, limit: int = 300, order_id: str = "") -> List[Dict[str, Any]]:
+        base = "SELECT a.*, o.token FROM audit a LEFT JOIN orders o ON o.id=a.order_id "
+        if order_id:
+            rows = self._all(base + "WHERE a.order_id=? ORDER BY a.id DESC LIMIT ?", [order_id, limit])
+        else:
+            rows = self._all(base + "ORDER BY a.id DESC LIMIT ?", [limit])
+        return [dict(r) for r in rows]
+
+    def purge_audit(self, before: float) -> None:
+        with self._lock:
+            self._exec("DELETE FROM audit WHERE ts<?", [before])
+
     def usage_since(self, since: float, limit: int = 300) -> List[Dict[str, Any]]:
         """Order numbers for the platform (no customer names, no file names)."""
         rows = self._all(
@@ -281,6 +316,10 @@ class Database:
             [since, limit],
         )
         return [dict(r) for r in rows]
+
+    def order_by_client_ref(self, ref: str) -> Optional[Dict[str, Any]]:
+        row = self._one("SELECT id FROM orders WHERE client_ref=?", [ref]) if ref else None
+        return self.get_order(row["id"]) if row else None
 
     def queue_ahead(self, order: Dict[str, Any]) -> int:
         """How many paid orders will print before this one."""
