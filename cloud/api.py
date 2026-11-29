@@ -30,8 +30,8 @@ from qrprint import totp
 from . import billing
 from .db import DB
 
-STATIC = Path(__file__).resolve().parent / "static"
-ONLINE_AFTER = 180          # shop app syncs every 60 s
+STATIC = Path(__file__).resolve().parent.parent / "worker" / "public" / "super-static"   # shared with the Cloudflare version
+ONLINE_AFTER = 900          # shop app syncs every 5 min (and at once when its link changes)
 SESSION_HOURS = 12
 COOKIE = "qp_super"
 SHOP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$")

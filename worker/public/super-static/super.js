@@ -30,7 +30,7 @@ async function showLogin() {
   try {
     const s = await (await fetch("/api/super/session")).json();
     if (!s.configured) {
-      $("loginHelp").textContent = "Not set up yet: add SUPERADMIN_PASSWORD in Vercel → Settings → Environment Variables, then redeploy.";
+      $("loginHelp").textContent = "Not set up yet: add the secret SUPERADMIN_PASSWORD in your hosting settings (Cloudflare: Worker → Settings → Variables and Secrets).";
     }
   } catch {}
   $("password").focus();

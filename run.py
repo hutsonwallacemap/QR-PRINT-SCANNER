@@ -89,14 +89,16 @@ def main() -> None:
         threading.Thread(target=watchdog, daemon=True).start()
 
     def platform_loop() -> None:
-        # Report usage + refresh licence + permanent QR, every minute (also on Wi-Fi-only shops).
+        # Report usage + refresh licence + keep the permanent QR alive, every 5 minutes (also on
+        # Wi-Fi-only shops). A new tunnel address is reported at once (on_url). 5 min keeps ~250 shops
+        # inside the free Cloudflare plan (100,000 requests/day).
         time.sleep(5)
         while True:
             try:
                 sync_registry(ctx)
             except Exception:
                 log.exception("Platform sync crashed")
-            time.sleep(60)
+            time.sleep(300)
 
     threading.Thread(target=platform_loop, daemon=True).start()
 

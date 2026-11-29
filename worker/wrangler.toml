@@ -1,0 +1,18 @@
+# QR Print Shop platform on Cloudflare Workers (free plan).
+# Deploy:  npx wrangler login   (once, opens your browser)
+#          npx wrangler deploy
+# Then add secrets in the Cloudflare dashboard (see src/index.js).
+
+name = "qr-print-platform"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Admin panel files (super.html / .css / .js). Served free and unlimited by Cloudflare;
+# /super itself goes through the Worker so it can add security headers.
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+[observability]
+enabled = true

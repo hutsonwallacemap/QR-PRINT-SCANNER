@@ -145,7 +145,7 @@
         <div id="tsBox" hidden>
           <ol class="small" style="padding-left:1.2em;margin:0">
             <li>Scan this QR with your authenticator app.</li>
-            <li>In Vercel → Settings → Environment Variables add <b>SUPERADMIN_TOTP_SECRET</b> = the key below, then redeploy.</li>
+            <li>In your hosting settings (Cloudflare: Worker → Settings → Variables and Secrets) add the secret <b>SUPERADMIN_TOTP_SECRET</b> = the key below, then deploy.</li>
             <li>From then on, sign-in asks for the 6-digit code.</li>
           </ol>
           <img id="tsQr" alt="2-step QR" style="width:180px;height:180px;background:#fff;border-radius:8px">

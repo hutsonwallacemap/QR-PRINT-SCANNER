@@ -1,4 +1,4 @@
-"""Shop side of the platform: report usage every minute, receive licence status.
+"""Shop side of the platform: report usage every 5 minutes, receive licence status.
 
 What is sent: shop name/phone/address, app version, printer names + status,
 price and payment-mode summary, and per-order NUMBERS (token, time, status,
