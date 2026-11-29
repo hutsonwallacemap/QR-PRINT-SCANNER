@@ -45,7 +45,9 @@ for _d in (DATA_DIR, FILES_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
 PORT = int(os.environ.get("QRPRINT_PORT", "8500"))
-DEFAULT_REGISTRY_URL = os.environ.get("QRPRINT_REGISTRY_URL", "https://qr-print-scanner-alpha.vercel.app")
+DEFAULT_REGISTRY_URL = os.environ.get("QRPRINT_REGISTRY_URL", "https://qr-print-platform.qr-print-platform.workers.dev")
+# Earlier builds used the Vercel platform. Same database, so shops move over keeping their ID and link.
+OLD_REGISTRY_URLS = {"https://qr-print-scanner-alpha.vercel.app"}
 
 # ── Limits ────────────────────────────────────────────────────────────
 
@@ -151,6 +153,9 @@ class SettingsStore:
                 # Keep a copy of the unreadable file instead of silently losing it.
                 self.path.replace(self.path.with_suffix(".corrupt.json"))
         changed = False
+        if str(s.registry_url or "").rstrip("/") in OLD_REGISTRY_URLS:
+            s.registry_url = DEFAULT_REGISTRY_URL
+            changed = True
         if not s.session_secret:
             s.session_secret = secrets.token_hex(32)
             changed = True

@@ -49,7 +49,7 @@ Customers can scan with **their own mobile internet**. No shop Wi-Fi is needed.
 How it works:
 1. Cloudflare's tunnel program is **built into QRPrintShop.exe** (nothing to install) and gives the shop PC a free internet address
    (`https://random-words.trycloudflare.com`). This address changes every time the PC restarts.
-2. The poster QR points to a **permanent link**, `https://qr-print-scanner-alpha.vercel.app/s/<shop-id>`.
+2. The poster QR points to a **permanent link**, `https://qr-print-platform.qr-print-platform.workers.dev/s/<shop-id>`.
 3. Every minute the shop PC tells that link its current address. Customers are forwarded there
    automatically, so **print the poster once and it keeps working**.
 

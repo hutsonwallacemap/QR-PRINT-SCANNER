@@ -16,3 +16,5 @@ node_modules/
 .devdb/
 .wrangler/
 .dev.vars
+db-login.hash
+db-login.ready

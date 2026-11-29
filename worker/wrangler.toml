@@ -13,6 +13,14 @@ compatibility_flags = ["nodejs_compat"]
 [assets]
 directory = "./public"
 binding = "ASSETS"
+html_handling = "none"   # serve super.html as-is (otherwise Cloudflare redirects it and /super comes out empty)
+
+# Database connector to Supabase (created by setup-db-login.js; holds the login, not this file).
+# Workers can't connect to Supabase's pooler directly (its TLS certificate is from Supabase's own CA).
+[[hyperdrive]]
+binding = "HYPERDRIVE"
+id = "e2225cb729f64eafb72aaae00ffd3c3c"
+localConnectionString = "postgresql://postgres:postgres@127.0.0.1:5433/postgres"   # wrangler dev only (test database)
 
 [observability]
 enabled = true
