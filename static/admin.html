@@ -29,10 +29,11 @@
 
 <div id="app" hidden>
   <div class="topbar">
-    <div>
+    <div class="brandblock">
       <div class="shopname" id="tShop">Print Shop</div>
       <div class="sub" id="tPrinter">—</div>
     </div>
+    <div class="chips" id="chips"></div>
     <div class="spacer"></div>
     <label class="toggle" title="When off, customers see 'not taking orders'"><input type="checkbox" id="tAccepting"><span class="sw"></span>Taking orders</label>
     <label class="toggle" title="Print automatically once paid"><input type="checkbox" id="tAuto"><span class="sw"></span>Auto-print</label>
@@ -42,21 +43,39 @@
   </div>
   <div class="alertbar bad" id="printerBar" hidden></div>
   <div class="alertbar" id="alertBar" hidden></div>
+  <div class="body">
   <nav class="tabs" id="tabs">
-    <button data-tab="orders" class="on">Orders <span class="badge" id="attnBadge" hidden>0</span></button>
-    <button data-tab="setup">Printer &amp; prices</button>
-    <button data-tab="payments">Payments</button>
-    <button data-tab="qr">QR code &amp; poster</button>
-    <button data-tab="reports">Reports</button>
-    <button data-tab="subscription">Subscription <span class="badge" id="subBadge" hidden>!</span></button>
-    <button data-tab="activity">Activity</button>
-    <button data-tab="security">Security</button>
+    <button data-tab="orders" class="on"><i>🧾</i><span>Orders</span> <span class="badge" id="attnBadge" hidden>0</span></button>
+    <button data-tab="qr"><i>📱</i><span>QR code &amp; poster</span></button>
+    <button data-tab="setup"><i>🖨️</i><span>Printer &amp; prices</span></button>
+    <button data-tab="payments"><i>💳</i><span>Payments</span></button>
+    <button data-tab="reports"><i>📊</i><span>Reports</span></button>
+    <button data-tab="subscription"><i>⭐</i><span>Subscription</span> <span class="badge" id="subBadge" hidden>!</span></button>
+    <button data-tab="activity"><i>📜</i><span>Activity</span></button>
+    <button data-tab="security"><i>🔒</i><span>Security</span></button>
   </nav>
+  <div class="pages">
 
   <!-- ORDERS -->
   <section class="page tab" id="tab-orders">
-    <div class="stats" id="stats"></div>
-    <div class="orders" id="orders"></div>
+    <div class="home">
+      <div class="homemain">
+        <h2 class="pagetitle">Today</h2>
+        <div class="stats" id="stats"></div>
+        <h3 class="sectiontitle">Orders</h3>
+        <div class="orders" id="orders"></div>
+      </div>
+      <aside class="card homeqr">
+        <div class="homeqr-head"><h3 class="card-title">Your shop QR</h3><span id="homeMobile"></span></div>
+        <img id="homeQr" alt="Shop QR code - customers scan this">
+        <div class="url" id="homeUrl"></div>
+        <div class="btnrow">
+          <a class="btn primary grow" href="/poster" target="_blank">🖨️ Print poster</a>
+          <a class="btn outline" id="homeQrDl" href="/api/qr.png" download="shop-qr.png" title="Download QR image">⬇ QR</a>
+        </div>
+        <p class="muted small" id="homeQrNote"></p>
+      </aside>
+    </div>
   </section>
 
   <!-- SETUP -->
@@ -183,13 +202,18 @@
         <div class="field"><div class="label">Internet link (mobile data)</div><div class="url" id="tunnelUrl"></div>
           <div class="hint">Lets customers on 4G/5G print. Needs cloudflared installed. The free link changes after a restart,
             so use the permanent QR below or your own domain.</div></div>
-        <label class="toggle" style="margin-bottom:14px"><input type="checkbox" id="enable_tunnel"><span class="sw"></span>Internet link (restart app to apply)</label>
-        <div class="field"><div class="label">Permanent QR: registry server</div><input id="registry_url" placeholder="https://your-registry.example.com">
-          <div class="hint">Optional. A server running this app with <code>--registry</code>. Status: <b id="regStatus">—</b></div></div>
-        <div class="field"><div class="label">Shop ID</div><input id="shop_id"></div>
-        <div class="field"><div class="label">Or your own fixed address</div><input id="public_url" placeholder="https://print.yourshop.in">
-          <div class="hint">If you run a named Cloudflare tunnel / own domain. Overrides everything above.</div></div>
-        <button class="btn primary block" data-save="enable_tunnel,registry_url,shop_id,public_url">Save</button>
+        <div class="field"><div class="label">Permanent QR link</div><div class="small">Status: <b id="regStatus">—</b></div></div>
+        <details class="adv">
+          <summary>Advanced settings (change only if support asks you)</summary>
+          <label class="toggle" style="margin:12px 0 14px"><input type="checkbox" id="enable_tunnel"><span class="sw"></span>Internet link (restart app to apply)</label>
+          <div class="field"><div class="label">Platform address</div><input id="registry_url" placeholder="https://...">
+            <div class="hint">Keeps your QR permanent. Already set for you.</div></div>
+          <div class="field"><div class="label">Shop ID</div><input id="shop_id">
+            <div class="hint">Changing it changes your QR - you would have to print the poster again.</div></div>
+          <div class="field"><div class="label">Or your own fixed address</div><input id="public_url" placeholder="https://print.yourshop.in">
+            <div class="hint">Only if you run your own domain. Overrides everything above.</div></div>
+          <button class="btn primary block" data-save="enable_tunnel,registry_url,shop_id,public_url">Save</button>
+        </details>
       </div>
     </div>
   </section>
@@ -282,6 +306,8 @@
       <button class="btn bad block" id="closeApp">Close QR Print Shop</button>
     </div>
   </section>
+  </div><!-- /pages -->
+  </div><!-- /body -->
 </div>
 
 <div class="toast" id="toast" hidden></div>
