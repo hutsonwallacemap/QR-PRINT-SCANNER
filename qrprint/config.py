@@ -82,6 +82,8 @@ class Settings:
     price_bw_duplex: float = 0.0       # 0 = same as single-sided rate
     price_color_duplex: float = 0.0
     min_order_amount: float = 0.0
+    price_photo_sheet: float = 0.0     # passport / stamp photo page; 0 = normal page price
+    price_id_card_sheet: float = 0.0   # ID card front+back page; 0 = normal page price
 
     # Payments
     razorpay_key_id: str = ""

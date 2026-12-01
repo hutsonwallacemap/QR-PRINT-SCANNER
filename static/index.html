@@ -40,6 +40,49 @@
       <div class="drop-title">Tap to choose files</div>
       <div class="muted small" id="typesHint">PDF, photos, Word, TXT</div>
     </label>
+    <div class="special" id="special" hidden>
+      <div class="special-title">Or make a ready print</div>
+      <div class="specialbtns">
+        <button type="button" data-sp="id_card"><span class="sp-ico">🪪</span><b>ID card</b><small>Aadhaar, PAN, Voter ID… front + back on one page</small></button>
+        <button type="button" data-sp="passport"><span class="sp-ico">🧑</span><b>Passport photos</b><small>35×45 mm · 4 to 30 on one page</small></button>
+        <button type="button" data-sp="stamp"><span class="sp-ico">🖼️</span><b>Stamp size photos</b><small>20×25 mm · 10 to 80 on one page</small></button>
+      </div>
+    </div>
+    <div class="card sp-panel" id="spPanel" hidden>
+      <div class="sp-head"><h3 class="card-title" id="spTitle"></h3><button class="x" id="spClose" aria-label="Close">✕</button></div>
+
+      <div id="spCard" hidden>
+        <div class="field">
+          <div class="label">Front side</div>
+          <label class="pick"><input type="file" id="spFront" accept="image/*,application/pdf"><span id="spFrontName">Choose photo or PDF</span></label>
+        </div>
+        <div class="field">
+          <div class="label">Back side <span class="muted">(optional)</span></div>
+          <label class="pick"><input type="file" id="spBack" accept="image/*,application/pdf"><span id="spBackName">Choose photo or PDF</span></label>
+          <div class="muted small">A PDF with 2 pages? Choose it as the front - page 2 becomes the back.</div>
+        </div>
+        <div class="field">
+          <div class="label">Cards on one A4 page</div>
+          <div class="seg small3" id="spSets"></div>
+        </div>
+      </div>
+
+      <div id="spPhotos" hidden>
+        <div class="field">
+          <div class="label">Photo <span class="muted">(1 to 6 people)</span></div>
+          <label class="pick"><input type="file" id="spPhotoIn" accept="image/*" multiple><span id="spPhotoName">Choose photo</span></label>
+        </div>
+        <div class="field">
+          <div class="label" id="spCountLabel">How many of each photo</div>
+          <div class="seg small3 grid4" id="spCount"></div>
+        </div>
+      </div>
+
+      <p class="muted small" id="spTip"></p>
+      <div class="err" id="spErr" hidden></div>
+      <button class="btn primary block" id="spMake">Make my page</button>
+    </div>
+
     <div id="fileList" class="files"></div>
     <div class="err" id="filesErr" hidden></div>
     <div class="bottombar">

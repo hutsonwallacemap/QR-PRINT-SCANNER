@@ -93,8 +93,14 @@
           <div class="field"><div class="label">Colour 2-sided</div><input type="number" step="0.5" min="0" id="price_color_duplex" placeholder="same"></div>
         </div>
         <div class="field"><div class="label">Minimum order (₹)</div><input type="number" step="1" min="0" id="min_order_amount"></div>
+        <div class="row2">
+          <div class="field"><div class="label">Passport / stamp photo page (₹)</div><input type="number" step="1" min="0" id="price_photo_sheet" placeholder="normal page price">
+            <div class="hint">per A4 page of photos · blank = normal page price</div></div>
+          <div class="field"><div class="label">ID card page (₹)</div><input type="number" step="1" min="0" id="price_id_card_sheet" placeholder="normal page price">
+            <div class="hint">per A4 page (front + back) · blank = normal page price</div></div>
+        </div>
         <div class="field"><div class="label">Paper sizes you stock</div><div class="checks" id="papers"></div></div>
-        <button class="btn primary block" data-save="price_bw,price_color,price_bw_duplex,price_color_duplex,min_order_amount,allowed_paper_sizes">Save prices</button>
+        <button class="btn primary block" data-save="price_bw,price_color,price_bw_duplex,price_color_duplex,min_order_amount,price_photo_sheet,price_id_card_sheet,allowed_paper_sizes">Save prices</button>
       </div>
       <div class="card form">
         <h3 class="card-title">Shop details</h3>

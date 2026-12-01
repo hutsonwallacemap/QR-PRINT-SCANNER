@@ -22,7 +22,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__, antivirus, documents, printer, totp, vault
+from . import __version__, antivirus, documents, layouts, printer, totp, vault
 from .auth import (SESSION_COOKIE, SESSION_TTL, RateLimiter, SessionManager, check_pin, client_ip, hash_pin,
                    is_local_request, require_admin, valid_new_pin)
 from .config import (EDITABLE_FIELDS, INSTALL_DIR, LOGO_PATH, MAX_COPIES, MAX_FILE_MB, MAX_FILES_PER_ORDER,
@@ -118,6 +118,13 @@ class ItemReq(BaseModel):
     copies: int = 1
     paper_size: str = "A4"
     orientation: str = "auto"
+
+
+class LayoutReq(BaseModel):
+    kind: str                      # id_card | passport | stamp
+    uploads: List[str] = Field(default_factory=list)   # id_card: [front, back?]; photos: 1-6 photos
+    count: int = 8                 # photos: how many of each photo
+    sets: int = 1                  # id_card: cards (front+back) on one A4
 
 
 class QuoteReq(BaseModel):
@@ -225,6 +232,9 @@ def create_app(ctx: Ctx) -> FastAPI:
                        "bw_duplex": s.price_bw_duplex or s.price_bw,
                        "color_duplex": s.price_color_duplex or s.price_color,
                        "min_order": s.min_order_amount},
+            "layouts": {"photo_sheet_price": s.price_photo_sheet, "id_card_price": s.price_id_card_sheet,
+                        "photo_counts": layouts.PHOTO_COUNTS, "max_card_sets": layouts.MAX_CARD_SETS,
+                        "a4": "A4" in caps["papers"]},
             "caps": caps, "payments": orders.payment_options(),
             "counter_mode": s.counter_payment,
             "limits": {"max_file_mb": MAX_FILE_MB, "max_files": MAX_FILES_PER_ORDER, "max_copies": MAX_COPIES},
@@ -252,6 +262,16 @@ def create_app(ctx: Ctx) -> FastAPI:
         up = orders.stage_upload(file.filename or "document", file.file)
         return {"upload_id": up.id, "filename": up.filename, "pages": up.pages, "kind": up.kind,
                 "warnings": up.warnings}
+
+    @app.post("/api/layouts")
+    def make_layout(request: Request, body: LayoutReq):
+        if not orders.taking_orders():
+            raise HTTPException(403, orders.paused_message())
+        if not ctx.upload_limiter.hit(client_ip(request)):
+            raise HTTPException(429, "Too many uploads. Please wait a few minutes.")
+        up = orders.stage_layout(body.kind, body.uploads, count=body.count, sets=body.sets)
+        return {"upload_id": up.id, "filename": up.filename, "pages": up.pages, "kind": up.kind,
+                "warnings": up.warnings, "layout": up.layout}
 
     @app.get("/api/uploads/{upload_id}/preview.png")
     def upload_preview(upload_id: str, page: int = 1, size: int = 360):
@@ -507,7 +527,8 @@ def create_app(ctx: Ctx) -> FastAPI:
             changes[k] = v
         s = S.data
         # validation
-        for k in ("price_bw", "price_color", "price_bw_duplex", "price_color_duplex", "min_order_amount"):
+        for k in ("price_bw", "price_color", "price_bw_duplex", "price_color_duplex", "min_order_amount",
+                  "price_photo_sheet", "price_id_card_sheet"):
             if k in changes:
                 try:
                     changes[k] = round(max(0.0, min(float(changes[k]), 10000.0)), 2)
