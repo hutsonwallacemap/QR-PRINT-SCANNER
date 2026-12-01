@@ -193,6 +193,29 @@ async function loadState() {
     ? "This QR works only on your shop Wi-Fi." : "This QR never changes - print the poster once.";
   $("mobileStatus").innerHTML = `<span class="dot ${state.mobile.ok ? "" : "warn"}"></span>${esc(state.mobile.text)}`;
   $("verInfo").textContent = "v" + state.version;
+
+  // QR on the home page (and the QR tab): reload only when the address changes
+  for (const id of ["homeQr", "qrImg"]) {
+    const img = $(id);
+    if (img.dataset.url !== state.customer_url) { img.src = "/api/qr.png?t=" + Date.now(); img.dataset.url = state.customer_url; }
+  }
+  $("homeUrl").textContent = state.customer_url;
+  const wifiOnly = state.customer_url.startsWith("http://");
+  $("homeQrNote").textContent = wifiOnly
+    ? "Right now this QR works only for phones on your shop Wi-Fi."
+    : "Print the poster once and stick it on the counter. This QR never changes.";
+  $("homeMobile").innerHTML = state.mobile.ok ? `<span class="pill printed">4G/5G working</span>`
+    : `<span class="pill awaiting_payment">${s.enable_tunnel ? "4G/5G not working" : "Shop Wi-Fi only"}</span>`;
+
+  // status chips in the top bar (lic: the plan, read above)
+  const chip = (ok, text) => `<span class="chip ${ok === true ? "ok" : ok === false ? "bad" : "warn"}">${esc(text)}</span>`;
+  const prOk = pr && pr.ok && !pr.virtual;
+  $("chips").innerHTML = [
+    chip(prOk ? true : pr && pr.virtual ? null : false, prOk ? "Printer ready" : pr && pr.virtual ? "No real printer" : "Printer problem"),
+    chip(state.mobile.ok ? true : null, state.mobile.ok ? "4G/5G link on" : "4G/5G link off"),
+    lic.status ? chip(lic.status === "suspended" ? false : ["grace", "bill_due"].includes(lic.status) ? null : true,
+      { trial: "Free trial", active: "Plan active", bill_due: "Bill ready", grace: "Bill overdue", suspended: "Paused" }[lic.status] || lic.status) : "",
+  ].join("");
 }
 
 $("printers").addEventListener("click", async (e) => {
