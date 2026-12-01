@@ -198,6 +198,10 @@ def create_app(ctx: Ctx) -> FastAPI:
         resp.headers.setdefault("Referrer-Policy", "same-origin")
         if request.url.path.startswith("/admin"):
             resp.headers["X-Frame-Options"] = "DENY"
+        if request.url.path.startswith("/static/"):
+            # Ask the server every time (a cheap 304 when unchanged), so after an update no
+            # browser mixes the new page with an old cached design or script.
+            resp.headers.setdefault("Cache-Control", "no-cache")
         return resp
 
     # ── pages ──
