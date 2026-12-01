@@ -28,6 +28,8 @@ from urllib.parse import urlparse
 logger = logging.getLogger("qrprint.registry")
 
 SHOP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$")
+# Cloudflare blocks the default "Python-urllib" User-Agent (error 1010, shows as HTTP 403).
+PLATFORM_USER_AGENT = "QRPrintShop"
 
 
 def normalize_shop_id(raw: str) -> str:
@@ -109,7 +111,8 @@ def send_heartbeat(registry_url: str, shop_id: str, target_url: str, secret: str
     body = json.dumps({"shop_id": shop_id, "target_url": target_url, "secret": secret,
                        "shop_name": shop_name}).encode()
     req = urllib.request.Request(f"{registry_url.rstrip('/')}/api/registry/heartbeat", method="POST",
-                                 data=body, headers={"Content-Type": "application/json"})
+                                 data=body, headers={"Content-Type": "application/json",
+                                                     "User-Agent": PLATFORM_USER_AGENT})
     from .net import urlopen
     try:
         with urlopen(req, timeout=10) as r:
