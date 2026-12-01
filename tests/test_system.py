@@ -507,3 +507,15 @@ def test_customer_sees_queue_position(env, monkeypatch):
     last = made[-1]
     r = c.get(f"/api/orders/{last['id']}?k={last['access_key']}").json()
     assert r["status"] == "queued" and r["queue_ahead"] == 2
+
+
+def test_static_files_are_revalidated_after_updates(env):
+    """A browser must never mix a new page with an old cached script or style."""
+    c = env["client"]
+    for path in ("/static/admin.js", "/static/app.css", "/static/customer.js"):
+        r = c.get(path)
+        assert r.status_code == 200
+        assert r.headers.get("cache-control") == "no-cache"
+        again = c.get(path, headers={"If-None-Match": r.headers["etag"]})
+        assert again.status_code == 304            # unchanged: tiny reply, still fast on 4G
+    assert c.get("/admin").headers.get("cache-control") == "no-store"
