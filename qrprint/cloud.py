@@ -23,6 +23,8 @@ from .net import urlopen
 logger = logging.getLogger("qrprint.cloud")
 
 LICENCE_PATH = DATA_DIR / "licence.json"
+# Cloudflare blocks the default "Python-urllib" User-Agent (error 1010, shows as HTTP 403).
+PLATFORM_USER_AGENT = f"QRPrintShop/{__version__}"
 DEFAULT_LICENCE: Dict[str, Any] = {"status": "active", "can_take_orders": True, "message": "", "bills": [],
                                    "plan": {}, "this_month": {}, "announcement": "", "synced_at": 0}
 
@@ -48,7 +50,7 @@ def _post(base: str, path: str, body: Dict[str, Any], timeout: float = 15) -> Di
     import urllib.request
 
     req = urllib.request.Request(f"{base.rstrip('/')}{path}", method="POST", data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json"})
+                                 headers={"Content-Type": "application/json", "User-Agent": PLATFORM_USER_AGENT})
     try:
         with urlopen(req, timeout=timeout) as r:
             return json.loads(r.read().decode() or "{}")

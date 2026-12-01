@@ -15,6 +15,8 @@ import pytest
 
 TMP = Path(tempfile.mkdtemp(prefix="qrprint_test_"))
 os.environ["QRPRINT_DATA_DIR"] = str(TMP / "data")
+# Tests must never register test shops on the live platform: no real registry URL.
+os.environ["QRPRINT_REGISTRY_URL"] = ""
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pymupdf as fitz  # noqa: E402
