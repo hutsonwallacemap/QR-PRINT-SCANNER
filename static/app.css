@@ -211,3 +211,24 @@ input:focus, select:focus { border-color: var(--brand); box-shadow: 0 0 0 3px va
 .acttable th, .acttable td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .acttable th { font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
 .acttable tr.hl td { background: var(--warn-soft); }
+
+/* ready prints: ID card, passport / stamp photos */
+.special { margin-top: 14px; }
+.special-title { font-weight: 650; font-size: .92rem; color: var(--muted); margin: 0 2px 8px; }
+.specialbtns { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.specialbtns button { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 12px 6px; min-height: 112px;
+  border: 1.5px solid var(--line); border-radius: 14px; background: #fff; cursor: pointer; text-align: center; }
+.specialbtns button:hover, .specialbtns button.on { border-color: var(--brand); background: var(--brand-soft); }
+.specialbtns b { font-size: .92rem; } .specialbtns small { color: var(--muted); font-size: .74rem; line-height: 1.25; }
+.sp-ico { font-size: 26px; }
+.sp-panel { margin-top: 12px; }
+.sp-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+.sp-head .x { border: 0; background: none; font-size: 1.1rem; cursor: pointer; color: var(--muted); }
+.pick { display: flex; align-items: center; min-height: 50px; padding: 0 14px; border: 1.5px dashed #bfd0ef; border-radius: 12px;
+  background: #fff; cursor: pointer; font-weight: 600; color: var(--brand); overflow: hidden; }
+.pick input { display: none; } .pick span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pick.has { border-style: solid; color: var(--ink); }
+.seg.grid4 { grid-auto-flow: row; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.layout-tag { display: inline-block; font-size: .72rem; font-weight: 650; color: var(--brand); background: var(--brand-soft);
+  border-radius: 6px; padding: 1px 6px; margin-left: 4px; }
+@media (max-width: 380px) { .specialbtns small { display: none; } .specialbtns button { min-height: 80px; } }

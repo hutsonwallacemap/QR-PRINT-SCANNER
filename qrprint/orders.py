@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import antivirus, documents, printer, vault
+from . import antivirus, documents, layouts, printer, vault
 from .config import FILES_DIR, VIRTUAL_PRINT_DIR, MAX_COPIES, MAX_FILE_MB, MAX_FILES_PER_ORDER, PAPER_SIZES, SettingsStore
 from .db import Database, today
 from .payments import PaymentError, Razorpay
@@ -44,6 +44,7 @@ class StagedUpload:
     kind: str
     created: float
     warnings: List[str] = field(default_factory=list)
+    layout: str = ""   # "", "id_card", "passport", "stamp": a sheet we made (priced per sheet)
 
 
 def _rupees_to_paise(r: float) -> int:
@@ -165,6 +166,71 @@ class OrderService:
         with self._uploads_lock:
             return self._uploads.get(uid)
 
+    # ── ready-made layouts (ID card, passport / stamp photos) ─────────
+    def _source_image(self, uid: str, page: int = 0):
+        up = self.get_upload(uid)
+        if not up:
+            raise OrderError("A file expired or was not uploaded. Please add it again.")
+        if page >= up.pages:
+            raise OrderError(f"{up.filename} has no page {page + 1}.")
+        with vault.plain_copy(up.print_path) as plain:
+            img = next(documents.render_pages(plain, [page], layouts.RENDER_DPI, False))
+        if img is None or layouts.blank_white(img):
+            raise OrderError(f"{up.filename}: this page is blank. Please choose the right file.")
+        return up, img
+
+    def stage_layout(self, kind: str, upload_ids: List[str], count: int = 8, sets: int = 1) -> StagedUpload:
+        """Build an A4 sheet from the customer's uploads and stage it like a normal upload,
+        so preview, pricing, payment and printing all work the same way."""
+        ids = [str(u) for u in upload_ids if u][:layouts.MAX_SOURCES]
+        if not ids:
+            raise OrderError("Please add a file first.")
+        try:
+            if kind == "id_card":
+                front_up, front = self._source_image(ids[0], 0)
+                if len(ids) > 1:
+                    back = self._source_image(ids[1], 0)[1]
+                elif front_up.pages > 1:          # one PDF with front on page 1, back on page 2
+                    back = self._source_image(ids[0], 1)[1]
+                else:
+                    back = None
+                pdf = layouts.id_card_sheet(front, back, int(sets))
+                n = int(sets)
+                name = f"ID card {'front + back' if back is not None else 'front'} ×{n}.pdf"
+            elif kind in layouts.PHOTO_MM:
+                photos = [self._source_image(u, 0)[1] for u in ids]
+                pdf = layouts.photo_sheet(photos, kind, int(count))
+                total = int(count) * len(photos)
+                name = f"{'Passport' if kind == 'passport' else 'Stamp size'} photos ×{total}.pdf"
+            else:
+                raise OrderError("Unknown layout.")
+        except layouts.LayoutError as exc:
+            raise OrderError(str(exc))
+        uid = secrets.token_hex(16)
+        folder = self.files_dir / uid
+        folder.mkdir(parents=True)
+        try:
+            path = folder / "original.pdf"
+            path.write_bytes(pdf)
+            pages, kind_, warnings = documents.inspect(path)
+            path = vault.encrypt_file(path)
+        except Exception:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+        up = StagedUpload(uid, name, folder, path, path, pages, kind_, time.time(), [], layout=kind)
+        with self._uploads_lock:
+            self._uploads[uid] = up
+        return up
+
+    def layout_price_paise(self, layout: str) -> int:
+        """Fixed price per sheet for a ready-made layout; 0 = normal per-page price."""
+        s = self.settings.data
+        if layout == "id_card":
+            return _rupees_to_paise(s.price_id_card_sheet)
+        if layout in layouts.PHOTO_MM:
+            return _rupees_to_paise(s.price_photo_sheet)
+        return 0
+
     # ── pricing ───────────────────────────────────────────────────────
     def rate_paise(self, color: bool, duplex: bool) -> int:
         s = self.settings.data
@@ -201,11 +267,17 @@ class OrderService:
             if not 1 <= copies <= MAX_COPIES:
                 raise OrderError(f"Copies must be between 1 and {MAX_COPIES}.")
             paper = req.get("paper_size", caps["papers"][0])
-            if paper not in caps["papers"]:
-                raise OrderError(f"Paper size {paper} is not available here.")
             orientation = req.get("orientation", "auto")
             if orientation not in ("auto", "portrait", "landscape"):
                 orientation = "auto"
+            if up.layout:   # made for A4 at true size: never scale it to another paper
+                if "A4" not in caps["papers"]:
+                    raise OrderError("ID card and photo pages need A4 paper, which this shop doesn't have.")
+                paper, orientation = "A4", "portrait"
+                if sides != "one":
+                    sides = "one"
+            if paper not in caps["papers"]:
+                raise OrderError(f"Paper size {paper} is not available here.")
             try:
                 rng = documents.normalize_range(str(req.get("page_range", "all")), up.pages)
                 selected = len(documents.parse_page_range(rng, up.pages))
@@ -213,13 +285,14 @@ class OrderService:
                 raise OrderError(label + str(exc))
             sides_per_copy = selected
             sheets = (math.ceil(selected / 2) if sides != "one" else selected) * copies
-            amount = sides_per_copy * copies * self.rate_paise(color, sides != "one")
+            sheet_price = self.layout_price_paise(up.layout) if up.layout else 0
+            amount = sides_per_copy * copies * (sheet_price or self.rate_paise(color, sides != "one"))
             built.append({
                 "upload": up, "position": pos, "filename": up.filename,
                 "total_pages": up.pages, "page_range": rng, "selected_pages": selected,
                 "color_mode": "color" if color else "bw", "sides": sides, "copies": copies,
                 "orientation": orientation, "paper_size": paper, "sheets": sheets,
-                "amount_paise": amount,
+                "amount_paise": amount, "layout": up.layout,
             })
         return built
 

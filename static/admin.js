@@ -151,6 +151,8 @@ async function loadState() {
     "shop_id", "public_url"].forEach((k) => setVal(k, s[k]));
   setVal("price_bw_duplex", s.price_bw_duplex || "");
   setVal("price_color_duplex", s.price_color_duplex || "");
+  setVal("price_photo_sheet", s.price_photo_sheet || "");
+  setVal("price_id_card_sheet", s.price_id_card_sheet || "");
   $("razorpay_key_secret").placeholder = s.razorpay_secret_set ? "•••••••• saved (type to change)" : "Key secret";
   $("rzpPill").hidden = !(s.razorpay_key_id && s.razorpay_secret_set);
   $("enable_tunnel").checked = s.enable_tunnel;

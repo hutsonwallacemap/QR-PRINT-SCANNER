@@ -79,6 +79,7 @@ async function loadShop() {
   opts.paper_size = shop.caps.papers[0];
   $("paperField").hidden = shop.caps.papers.length < 2;
   $("copies").max = shop.limits.max_copies;
+  $("special").hidden = !(shop.layouts && shop.layouts.a4);
   if (!shop.accepting_orders && !current) {
     $("closed").hidden = false; $("steps").hidden = true; $("v-files").hidden = true;
   }
@@ -174,8 +175,8 @@ function renderFiles() {
     } else if (f.status === "error") {
       body = `<div class="ferr">${esc(f.error)}</div>`;
     } else {
-      meta = `${f.pages} page${f.pages > 1 ? "s" : ""}`;
-      if (f.pages > 1) {
+      meta = `${f.pages} page${f.pages > 1 ? "s" : ""}` + (f.layout ? " · A4, true size" : "");
+      if (f.pages > 1 && !f.layout) {
         const custom = f.mode === "custom";
         body = `<div class="pagemode" role="group" aria-label="Pages to print">
             <button type="button" data-mode="all" data-key="${f.key}" class="${custom ? "" : "on"}">All ${f.pages} pages</button>
@@ -216,6 +217,116 @@ function renderFiles() {
   btn.disabled = !ready.length || busy;
   btn.textContent = busy ? "Uploading…" : ready.length ? `Continue with ${ready.length} file${ready.length > 1 ? "s" : ""}` : "Continue";
 }
+
+// ── ready prints: ID card (front + back), passport / stamp photos ──
+const sp = { kind: "", front: null, back: null, photos: [], sets: 1, count: 8 };
+const SP_TITLES = { id_card: "ID card on A4", passport: "Passport size photos", stamp: "Stamp size photos" };
+const SP_TIPS = {
+  id_card: "Best result: a clear photo of the card, cropped to its edges on your phone (or the card PDF). White borders are removed automatically.",
+  passport: "Use a photo with a plain light background, face in the middle. It is cut to 35×45 mm from the centre.",
+  stamp: "Use a photo with a plain light background, face in the middle. It is cut to 20×25 mm from the centre.",
+};
+
+function segButtons(el, values, current, label, onPick) {
+  el.innerHTML = values.map((v) => `<button type="button" data-v="${v}" class="${v === current ? "on" : ""}">${label(v)}</button>`).join("");
+  el.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
+    el.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+    onPick(+b.dataset.v);
+  }));
+}
+
+function setPick(id, list, empty) {
+  const names = list && list.length ? [...list].map((f) => f.name).join(", ") : "";
+  $(id).textContent = names || empty;
+  $(id).parentElement.classList.toggle("has", !!names);
+}
+
+function closeSpecial() {
+  $("spPanel").hidden = true;
+  document.querySelectorAll("[data-sp]").forEach((b) => b.classList.remove("on"));
+}
+
+function openSpecial(kind) {
+  Object.assign(sp, { kind, front: null, back: null, photos: [] });
+  document.querySelectorAll("[data-sp]").forEach((b) => b.classList.toggle("on", b.dataset.sp === kind));
+  $("spPanel").hidden = false;
+  showErr("spErr", "");
+  $("spTitle").textContent = SP_TITLES[kind];
+  $("spTip").textContent = SP_TIPS[kind];
+  $("spCard").hidden = kind !== "id_card";
+  $("spPhotos").hidden = kind === "id_card";
+  ["spFront", "spBack", "spPhotoIn"].forEach((id) => { $(id).value = ""; });
+  setPick("spFrontName", null, "Choose photo or PDF");
+  setPick("spBackName", null, "Choose photo or PDF");
+  setPick("spPhotoName", null, "Choose photo");
+  if (kind === "id_card") {
+    const max = (shop.layouts && shop.layouts.max_card_sets) || 5;
+    sp.sets = Math.min(sp.sets || 1, max);
+    segButtons($("spSets"), Array.from({ length: max }, (_, i) => i + 1), sp.sets, (v) => String(v), (v) => (sp.sets = v));
+  } else {
+    const counts = (shop.layouts && shop.layouts.photo_counts[kind]) || [8];
+    sp.count = counts.includes(sp.count) ? sp.count : counts[Math.min(2, counts.length - 1)];
+    segButtons($("spCount"), counts, sp.count, (v) => `${v} pcs`, (v) => (sp.count = v));
+  }
+  $("spPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+document.querySelectorAll("[data-sp]").forEach((b) => b.addEventListener("click", () => openSpecial(b.dataset.sp)));
+$("spClose").addEventListener("click", closeSpecial);
+$("spFront").addEventListener("change", (e) => { sp.front = e.target.files[0] || null; setPick("spFrontName", e.target.files, "Choose photo or PDF"); });
+$("spBack").addEventListener("change", (e) => { sp.back = e.target.files[0] || null; setPick("spBackName", e.target.files, "Choose photo or PDF"); });
+$("spPhotoIn").addEventListener("change", (e) => {
+  sp.photos = [...e.target.files].slice(0, 6);
+  setPick("spPhotoName", sp.photos, "Choose photo");
+  showErr("spErr", e.target.files.length > 6 ? "Only the first 6 photos are used." : "");
+});
+
+// Upload one source file (not shown in the list); retries on a weak connection.
+async function uploadRaw(file) {
+  const f = await shrinkPhoto(file);
+  for (let attempt = 1; ; attempt++) {
+    const fd = new FormData();
+    fd.append("file", f, f.name);
+    try { return await api("/api/uploads", { method: "POST", body: fd }); }
+    catch (e) { if (!e.network || attempt >= 3) throw e; await sleep(2000 * attempt); }
+  }
+}
+
+$("spMake").addEventListener("click", async () => {
+  showErr("spErr", "");
+  const btn = $("spMake");
+  const sources = sp.kind === "id_card" ? [sp.front, sp.back].filter(Boolean) : sp.photos;
+  if (sp.kind === "id_card" ? !sp.front : !sources.length) {
+    showErr("spErr", sp.kind === "id_card" ? "Choose the front side of the card." : "Choose a photo.");
+    return;
+  }
+  if (files.length >= shop.limits.max_files) { showErr("spErr", `Maximum ${shop.limits.max_files} files per order.`); return; }
+  btn.disabled = true;
+  try {
+    const ids = [];
+    for (let i = 0; i < sources.length; i++) {
+      btn.textContent = sources.length > 1 ? `Uploading ${i + 1} of ${sources.length}…` : "Uploading…";
+      ids.push((await uploadRaw(sources[i])).upload_id);
+    }
+    btn.textContent = "Making your page…";
+    const r = await api("/api/layouts", { method: "POST", body: JSON.stringify({
+      kind: sp.kind, uploads: ids, count: sp.count, sets: sp.sets }) });
+    files.push({ key: Math.random().toString(36).slice(2), status: "ready", upload_id: r.upload_id, pages: r.pages,
+      name: r.filename, warnings: r.warnings || [], range: "", layout: r.layout });
+    // photos are almost always wanted in colour
+    if (sp.kind !== "id_card" && shop.caps.color && opts.color_mode !== "color") {
+      $("segColor").querySelector('[data-v="color"]').click();
+    }
+    closeSpecial();
+    renderFiles();
+    toast("Page ready - tap Preview to check it.");
+  } catch (e) {
+    showErr("spErr", e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Make my page";
+  }
+});
 
 // "All pages" unless the customer picked "Choose pages" and typed something
 const rangeOf = (f) => (f.mode === "custom" && f.range.trim()) ? f.range.trim() : "all";
@@ -297,15 +408,23 @@ $("cMinus").addEventListener("click", () => setCopies(opts.copies - 1));
 $("cPlus").addEventListener("click", () => setCopies(opts.copies + 1));
 $("copies").addEventListener("change", (e) => setCopies(e.target.value));
 
-function rate() {
-  const p = shop.prices, color = opts.color_mode === "color", duplex = opts.sides !== "one";
+function rate(layout) {
+  const p = shop.prices, color = opts.color_mode === "color", duplex = opts.sides !== "one" && !layout;
   return color ? (duplex ? p.color_duplex : p.color) : (duplex ? p.bw_duplex : p.bw);
+}
+function sheetPrice(f) {
+  const l = shop && shop.layouts;
+  if (!f.layout || !l) return 0;
+  return f.layout === "id_card" ? l.id_card_price : l.photo_sheet_price;
 }
 function updateOptionTotals() {
   if (!shop) return;
   const ready = files.filter((f) => f.status === "ready");
   const sides = ready.reduce((a, f) => a + (countRange(rangeOf(f), f.pages) || 0), 0) * opts.copies;
-  let total = Math.round(sides * rate() * 100);
+  let total = Math.round(ready.reduce((a, f) => {
+    const n = (countRange(rangeOf(f), f.pages) || 0) * opts.copies;
+    return a + n * (sheetPrice(f) || rate(f.layout));
+  }, 0) * 100);
   if (total > 0 && shop.prices.min_order) total = Math.max(total, Math.round(shop.prices.min_order * 100));
   $("optPages").textContent = `${sides} page${sides !== 1 ? "s" : ""} × ₹${rate()}`;
   $("optTotal").textContent = rupees(total);
