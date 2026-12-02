@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import csv
+import html
+import secrets
 import io
 import logging
 import os
@@ -29,7 +31,7 @@ from .config import (EDITABLE_FIELDS, INSTALL_DIR, LOGO_PATH, MAX_COPIES, MAX_FI
                      PAPER_SIZES, PORT, STATIC_DIR, VIRTUAL_PRINT_DIR, SettingsStore)
 from .db import Database, today
 from .orders import OrderError, OrderService, public_order
-from .payments import PaymentError, Razorpay, upi_uri
+from .payments import PaymentError, Razorpay, ZohoPay, upi_uri, zoho_auth_url, zoho_exchange_code
 from .registry import RegistryStore, normalize_shop_id
 from .tunnel import PublicTunnelManager
 
@@ -70,6 +72,7 @@ class Ctx:
         self.upload_limiter = RateLimiter(80, 600)
         self.order_limiter = RateLimiter(20, 600)
         self.registry_status = ""
+        self.zoho_oauth_state = ""       # "Connect Zoho": one-time value against forged callbacks
         self.tunnel_allowed = False  # set by run.py when the internet tunnel is started
         self.cloud_status = ""       # last platform sync result: "ok" or an error
         self.pending_totp = ""       # 2-step secret shown during setup, until confirmed
@@ -153,6 +156,13 @@ class RzpVerify(BaseModel):
     razorpay_order_id: str
     razorpay_payment_id: str
     razorpay_signature: str
+
+
+class ZohoVerify(BaseModel):
+    payments_session_id: str = ""
+    payment_session_id: str = ""     # the widget's spelling
+    payment_id: str = ""
+    signature: str = ""
 
 
 class ClaimPaid(BaseModel):
@@ -341,6 +351,11 @@ def create_app(ctx: Ctx) -> FastAPI:
                 out["razorpay"] = {"key_id": s.razorpay_key_id, "order_id": o["rzp_order_id"],
                                    "amount": o["amount_paise"], "name": s.shop_name,
                                    "description": f"Print token #{o['token']}"}
+            elif o["pay_method"] == "zoho":
+                out["zoho"] = {"account_id": s.zoho_account_id, "api_key": s.zoho_api_key,
+                               "session_id": o["rzp_order_id"], "amount": o["amount_paise"],
+                               "business": s.shop_name, "description": f"Print token #{o['token']}",
+                               "test_mode": s.zoho_test_mode}
             elif o["pay_method"] == "upi":
                 out["upi"] = {"uri": upi_uri(s.upi_id, s.upi_payee_name or s.shop_name, o["amount_paise"],
                                              f"Print token {o['token']}"),
@@ -350,8 +365,8 @@ def create_app(ctx: Ctx) -> FastAPI:
     @app.get("/api/orders/{order_id}")
     def get_order(order_id: str, k: str = ""):
         o = load_order(order_id, k)
-        if o["status"] == "awaiting_payment" and o["pay_method"] == "razorpay":
-            if orders.reconcile_razorpay(o):
+        if o["status"] == "awaiting_payment" and o["pay_method"] in ("razorpay", "zoho"):
+            if orders.reconcile_online(o):
                 o = ctx.db.get_order(order_id) or o
         return JSONResponse(order_payload(o), headers=NO_STORE)
 
@@ -365,6 +380,18 @@ def create_app(ctx: Ctx) -> FastAPI:
             if not orders.reconcile_razorpay(o, force=True):
                 raise HTTPException(400, "Payment could not be verified. If money was deducted, show this "
                                          "screen at the counter.")
+        return order_payload(ctx.db.get_order(order_id))  # type: ignore[arg-type]
+
+    @app.post("/api/orders/{order_id}/zoho")
+    def zoho_callback(order_id: str, body: ZohoVerify, k: str = ""):
+        """The widget says "paid": we believe it only after reading the session back from Zoho."""
+        o = load_order(order_id, k)
+        if o["status"] != "awaiting_payment":
+            return order_payload(o)
+        sid = body.payments_session_id or body.payment_session_id
+        if o["pay_method"] != "zoho" or (sid and sid != o["rzp_order_id"]) or not orders.reconcile_zoho(o, force=True):
+            raise HTTPException(400, "Payment could not be verified yet. If money was deducted, wait a minute "
+                                     "or show this screen at the counter.")
         return order_payload(ctx.db.get_order(order_id))  # type: ignore[arg-type]
 
     @app.post("/api/orders/{order_id}/claim-paid")
@@ -564,9 +591,20 @@ def create_app(ctx: Ctx) -> FastAPI:
             if k in changes:
                 changes[k] = bool(changes[k])
         for k in ("shop_name", "shop_phone", "shop_address", "upi_id", "upi_payee_name", "public_url",
-                  "registry_url", "razorpay_key_id", "printer_name"):
+                  "registry_url", "razorpay_key_id", "printer_name", "zoho_account_id", "zoho_api_key",
+                  "zoho_client_id"):
             if k in changes:
                 changes[k] = str(changes[k] or "").strip()[:200]
+        if "zoho_client_secret" in changes:
+            sec = str(changes["zoho_client_secret"] or "").strip()
+            if not sec:  # blank = keep existing
+                changes.pop("zoho_client_secret")
+            else:
+                changes["zoho_client_secret"] = sec[:200]
+        if "zoho_test_mode" in changes:
+            changes["zoho_test_mode"] = bool(changes["zoho_test_mode"])
+        if "online_gateway" in changes and changes["online_gateway"] not in ("auto", "razorpay", "zoho"):
+            raise HTTPException(400, "Invalid payment gateway.")
         if "razorpay_key_secret" in changes:
             sec = str(changes["razorpay_key_secret"] or "").strip()
             if not sec:  # blank field in the form = keep existing secret
@@ -703,6 +741,65 @@ def create_app(ctx: Ctx) -> FastAPI:
             raise HTTPException(400, str(exc))
         mode = "TEST mode (no real money)" if s.razorpay_key_id.startswith("rzp_test") else "LIVE mode"
         return {"ok": True, "message": f"Razorpay keys work - {mode}."}
+
+    def zoho_redirect_uri() -> str:
+        return f"http://localhost:{PORT}/api/admin/zoho/callback"
+
+    @app.post("/api/admin/zoho/connect")
+    def zoho_connect(request: Request):
+        """Step 1 of 'Connect Zoho': the Zoho page where the shop owner allows access."""
+        admin(request)
+        s = S.data
+        if not (s.zoho_account_id and s.zoho_client_id and s.zoho_client_secret):
+            raise HTTPException(400, "Enter Account ID, Client ID and Client Secret, press Save, then Connect.")
+        ctx.zoho_oauth_state = secrets.token_urlsafe(24)
+        return {"url": zoho_auth_url(s.zoho_client_id, s.zoho_account_id, zoho_redirect_uri(),
+                                     ctx.zoho_oauth_state, s.zoho_test_mode),
+                "redirect_uri": zoho_redirect_uri()}
+
+    @app.get("/api/admin/zoho/callback", response_class=HTMLResponse)
+    def zoho_oauth_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+        """Step 2: Zoho sends the shop owner back here with a one-time code."""
+        admin(request)
+        def page(msg: str, ok: bool) -> HTMLResponse:
+            color = "#16a34a" if ok else "#dc2626"
+            return HTMLResponse(f"<!doctype html><meta charset=utf-8><body style='font:16px system-ui;padding:40px'>"
+                                f"<h2 style='color:{color}'>{'Zoho connected' if ok else 'Zoho not connected'}</h2>"
+                                f"<p>{html.escape(msg)}</p><p><a href='/admin'>Back to the dashboard</a></p>",
+                                headers=NO_STORE)
+        expected, ctx.zoho_oauth_state = ctx.zoho_oauth_state, ""
+        if error or not code:
+            return page(error or "Zoho did not send a code.", False)
+        if not expected or not secrets.compare_digest(state, expected):
+            return page("This link is old or was not started from this dashboard. Press Connect Zoho again.", False)
+        s = S.data
+        try:
+            token = zoho_exchange_code(s.zoho_client_id, s.zoho_client_secret, code, zoho_redirect_uri())
+        except PaymentError as exc:
+            return page(str(exc), False)
+        S.update(zoho_refresh_token=token)
+        audit(request, "zoho_connected")
+        return page("Customers can now pay online with Zoho Payments.", True)
+
+    @app.post("/api/admin/zoho/disconnect")
+    def zoho_disconnect(request: Request):
+        admin(request)
+        S.update(zoho_refresh_token="")
+        audit(request, "zoho_disconnected")
+        return {"ok": True}
+
+    @app.post("/api/admin/zoho-check")
+    def zoho_check(request: Request):
+        admin(request)
+        s = S.data
+        if not s.zoho_enabled:
+            raise HTTPException(400, "Fill in all Zoho fields, Save, and press Connect Zoho first.")
+        try:
+            ZohoPay(s.zoho_account_id, s.zoho_client_id, s.zoho_client_secret, s.zoho_refresh_token).check()
+        except PaymentError as exc:
+            raise HTTPException(400, str(exc))
+        mode = "SANDBOX (no real money)" if s.zoho_test_mode else "LIVE"
+        return {"ok": True, "message": f"Zoho Payments login works - {mode}."}
 
     @app.post("/api/admin/test-print")
     def test_print(request: Request):

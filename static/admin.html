@@ -158,6 +158,44 @@
         </div>
       </div>
       <div class="card form">
+        <h3 class="card-title">⚡ Automatic: Zoho Payments <span class="pill printed" id="zohoPill" hidden>connected</span></h3>
+        <p class="muted small">Like Razorpay, but UPI costs less (Zoho: 0.5% on UPI, 2% on cards; check Zoho's
+          current prices). The print starts only after this app asks Zoho and Zoho confirms the money arrived.</p>
+        <div class="row2">
+          <div class="field"><div class="label">Account ID</div><input id="zoho_account_id" autocomplete="off"></div>
+          <div class="field"><div class="label">API key</div><input id="zoho_api_key" autocomplete="off"></div>
+        </div>
+        <div class="row2">
+          <div class="field"><div class="label">Client ID</div><input id="zoho_client_id" autocomplete="off"></div>
+          <div class="field"><div class="label">Client Secret</div><input id="zoho_client_secret" type="password" autocomplete="new-password" placeholder="enter to change"></div>
+        </div>
+        <label class="toggle" style="margin-bottom:10px"><input type="checkbox" id="zoho_test_mode"><span class="sw"></span>Sandbox / test mode (no real money)</label>
+        <details class="adv" style="margin-bottom:12px">
+          <summary>How to get these (one time, on this shop PC)</summary>
+          <ol class="small" style="padding-left:1.2em">
+            <li>Zoho Payments → Settings → Developer Space: copy the <b>Account ID</b>, and generate an <b>API key</b>.</li>
+            <li>Go to <b>api-console.zoho.in</b> → Add client → <b>Server-based Applications</b>. Redirect URI:
+              <code id="zohoRedirect">http://localhost:8500/api/admin/zoho/callback</code>. Copy the Client ID and Client Secret.</li>
+            <li>Fill the 4 boxes here, press <b>Save</b>, then <b>Connect Zoho</b> and allow access on the Zoho page.</li>
+            <li>Press <b>Check</b>. Try with Sandbox on first (ask Zoho support to enable sandbox).</li>
+          </ol>
+        </details>
+        <div class="btnrow" style="flex-wrap:wrap">
+          <button class="btn primary grow" data-save="zoho_account_id,zoho_api_key,zoho_client_id,zoho_client_secret,zoho_test_mode">Save</button>
+          <button class="btn outline" id="zohoConnect">Connect Zoho</button>
+          <button class="btn outline" id="zohoCheck">Check</button>
+          <button class="btn ghost" id="zohoDisconnect">Disconnect</button>
+        </div>
+        <div class="field" style="margin-top:14px"><div class="label">Customers pay online with</div>
+          <select id="online_gateway">
+            <option value="auto">Automatic (Razorpay if set up, else Zoho)</option>
+            <option value="razorpay">Razorpay</option>
+            <option value="zoho">Zoho Payments</option>
+          </select>
+          <div class="hint" id="gatewayNow"></div></div>
+        <button class="btn primary block" data-save="online_gateway">Save choice</button>
+      </div>
+      <div class="card form">
         <h3 class="card-title">UPI (free, you confirm)</h3>
         <p class="muted small">Used when Razorpay is not set. Customer pays to your UPI ID with the exact amount and
           token in the note. A plain UPI payment can't be checked by software, so <b>you tap "Paid ✓"</b> on the order

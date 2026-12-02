@@ -88,6 +88,14 @@ class Settings:
     # Payments
     razorpay_key_id: str = ""
     razorpay_key_secret: str = ""
+    # Zoho Payments (India): API key for the checkout widget + OAuth for the server checks
+    zoho_account_id: str = ""
+    zoho_api_key: str = ""
+    zoho_client_id: str = ""
+    zoho_client_secret: str = ""
+    zoho_refresh_token: str = ""       # from "Connect Zoho" (one time)
+    zoho_test_mode: bool = False       # Zoho sandbox (no real money)
+    online_gateway: str = "auto"       # auto | razorpay | zoho  (auto: Razorpay if set up, else Zoho)
     upi_id: str = ""
     upi_payee_name: str = ""
     # counter payment: "off" | "confirm" (shopkeeper releases) | "print_first"
@@ -120,19 +128,40 @@ class Settings:
         return bool(self.razorpay_key_id and self.razorpay_key_secret)
 
     @property
+    def zoho_enabled(self) -> bool:
+        return bool(self.zoho_account_id and self.zoho_api_key and self.zoho_client_id
+                    and self.zoho_client_secret and self.zoho_refresh_token)
+
+    @property
+    def gateway(self) -> str:
+        """The online payment gateway customers get: "razorpay", "zoho" or "" (none)."""
+        want = self.online_gateway
+        if want == "zoho" and self.zoho_enabled:
+            return "zoho"
+        if want in ("razorpay", "auto") and self.razorpay_enabled:
+            return "razorpay"
+        if self.zoho_enabled:
+            return "zoho"
+        return "razorpay" if self.razorpay_enabled else ""
+
+    @property
     def upi_enabled(self) -> bool:
         return bool(self.upi_id)
 
     def public_view(self) -> Dict[str, Any]:
         """Settings safe to send to the logged-in admin page (no secrets)."""
         d = asdict(self)
-        for k in ("razorpay_key_secret", "admin_pin_hash", "session_secret", "registry_secret", "admin_totp_secret"):
+        for k in ("razorpay_key_secret", "admin_pin_hash", "session_secret", "registry_secret", "admin_totp_secret",
+                  "zoho_client_secret", "zoho_refresh_token"):
             d.pop(k, None)
         d["razorpay_secret_set"] = bool(self.razorpay_key_secret)
+        d["zoho_secret_set"] = bool(self.zoho_client_secret)
+        d["zoho_connected"] = bool(self.zoho_refresh_token)
+        d["gateway_active"] = self.gateway
         return d
 
 
-SECRET_FIELDS = {"admin_pin_hash", "session_secret", "registry_secret", "cloud_cursor",
+SECRET_FIELDS = {"admin_pin_hash", "session_secret", "registry_secret", "cloud_cursor", "zoho_refresh_token",
                  "admin_totp_secret", "admin_totp_enabled"}
 EDITABLE_FIELDS = {f.name for f in fields(Settings)} - SECRET_FIELDS
 

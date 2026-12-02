@@ -657,7 +657,7 @@ async function loadQuote() {
     }
     $("payCounter").dataset.method = "counter";
     $("payOnline").hidden = !pay.online;
-    $("payOnline").textContent = pay.razorpay ? `Pay ${rupees(q.amount_paise)} online · UPI / Card` : `Pay ${rupees(q.amount_paise)} by UPI`;
+    $("payOnline").textContent = (pay.razorpay || pay.zoho) ? `Pay ${rupees(q.amount_paise)} online · UPI / Card` : `Pay ${rupees(q.amount_paise)} by UPI`;
     $("payCounter").hidden = !pay.counter;
     $("payCounter").textContent = shop.counter_mode === "print_first" ? "Print now, pay at counter" : "Pay cash at counter";
     $("payCounter").className = pay.online ? "btn outline block" : "btn primary block";
@@ -691,6 +691,7 @@ async function placeOrder(method, btn) {
     order = o; go("status"); renderStatus();
     startPolling();
     if (o.razorpay) openRazorpay();
+    if (o.zoho) openZoho();
   } catch (e) {
     showErr("payErr", e.message);
   } finally { btn.disabled = false; btn.textContent = label; }
@@ -735,6 +736,52 @@ async function openRazorpay() {
   rz.open();
 }
 $("rzpOpen").addEventListener("click", openRazorpay);
+
+// ── Zoho Payments ──
+let zohoLoaded = null;
+function loadZoho() {
+  if (window.ZPayments) return Promise.resolve();
+  if (zohoLoaded) return zohoLoaded;
+  zohoLoaded = new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = "https://static.zohocdn.com/zpay/zpay-js/v1/zpayments.js";
+    s.onload = resolve;
+    s.onerror = () => { zohoLoaded = null; reject(new Error("Could not load payment page. Check internet.")); };
+    document.head.appendChild(s);
+  });
+  return zohoLoaded;
+}
+async function openZoho() {
+  if (!order || !order.zoho) return;
+  const btn = $("zohoOpen");
+  btn.disabled = true;
+  let widget = null;
+  try {
+    await loadZoho();
+    const z = order.zoho;
+    const other = { api_key: z.api_key };
+    if (z.test_mode) other.is_test_mode = true;
+    widget = new window.ZPayments({ account_id: z.account_id, domain: "IN", otherOptions: other });
+    const data = await widget.requestPaymentMethod({
+      amount: (z.amount / 100).toFixed(2), currency_code: "INR", currency_symbol: "₹",
+      payments_session_id: z.session_id, business: z.business, description: z.description,
+    });
+    $("statusLine").textContent = "Confirming payment…";
+    try {   // the shop asks Zoho itself before printing
+      order = await api(`/api/orders/${current.id}/zoho?k=${encodeURIComponent(current.k)}`, {
+        method: "POST", body: JSON.stringify({ payments_session_id: z.session_id,
+          payment_id: (data && data.payment_id) || "", signature: (data && data.signature) || "" }) });
+      renderStatus();
+    } catch (e) { toast(e.message, 6000); poll(); }
+  } catch (err) {
+    if (!err || err.code !== "widget_closed") toast("Payment did not complete: " + ((err && (err.message || err.code)) || "try again"), 6000);
+    poll();
+  } finally {
+    try { widget && widget.close(); } catch {}
+    btn.disabled = false;
+  }
+}
+$("zohoOpen").addEventListener("click", openZoho);
 
 // ── UPI ──
 $("claimPaid").addEventListener("click", async () => {
@@ -846,6 +893,7 @@ function renderStatus() {
   const awaiting = st === "awaiting_payment";
   $("payBox").hidden = !awaiting;
   $("rzpBox").hidden = !(awaiting && o.razorpay);
+  $("zohoBox").hidden = !(awaiting && o.zoho);
   $("upiBox").hidden = !(awaiting && o.upi);
   $("counterBox").hidden = !(awaiting && o.pay_method === "counter");
   $("payAmt").textContent = rupees(o.amount_paise);
