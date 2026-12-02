@@ -225,7 +225,8 @@ def prepare_for_print(src: Path) -> Path:
 # ── Inspection ────────────────────────────────────────────────────────
 
 # Paper sizes in PDF points (1/72 inch), portrait.
-PAPER_PT = {"A4": (595, 842), "A3": (842, 1191), "A5": (420, 595), "Letter": (612, 792), "Legal": (612, 1008)}
+PAPER_PT = {"A4": (595, 842), "A3": (842, 1191), "A5": (420, 595), "Letter": (612, 792), "Legal": (612, 1008),
+            "4x6": (288, 432)}
 
 
 def _size_name(w: float, h: float) -> str:

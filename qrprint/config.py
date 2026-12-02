@@ -55,7 +55,7 @@ MAX_FILE_MB = 50
 MAX_FILES_PER_ORDER = 15
 MAX_PAGES_PER_FILE = 500
 MAX_COPIES = 50
-PAPER_SIZES = ["A4", "A3", "A5", "Letter", "Legal"]
+PAPER_SIZES = ["A4", "A3", "A5", "Letter", "Legal", "4x6"]
 
 
 @dataclass

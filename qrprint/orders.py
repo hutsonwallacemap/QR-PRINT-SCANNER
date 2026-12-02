@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import antivirus, documents, layouts, printer, vault
+from . import antivirus, documents, layouts, printer, scan, vault
 from .config import FILES_DIR, VIRTUAL_PRINT_DIR, MAX_COPIES, MAX_FILE_MB, MAX_FILES_PER_ORDER, PAPER_SIZES, SettingsStore
 from .db import Database, today
 from .payments import PaymentError, Razorpay
@@ -44,7 +44,9 @@ class StagedUpload:
     kind: str
     created: float
     warnings: List[str] = field(default_factory=list)
-    layout: str = ""   # "", "id_card", "passport", "stamp": a sheet we made (priced per sheet)
+    layout: str = ""   # "", "id_card", "passport", "stamp", "doc_scan": a sheet we made
+    paper: str = ""    # layouts: the paper they were made for (printed 1:1 on it)
+    orient: str = ""   # layouts: "portrait" / "landscape"
 
 
 def _rupees_to_paise(r: float) -> int:
@@ -166,7 +168,7 @@ class OrderService:
         with self._uploads_lock:
             return self._uploads.get(uid)
 
-    # ── ready-made layouts (ID card, passport / stamp photos) ─────────
+    # ── ready-made layouts (ID card, passport / stamp photos, document scan) ──
     def _source_image(self, uid: str, page: int = 0):
         up = self.get_upload(uid)
         if not up:
@@ -179,29 +181,57 @@ class OrderService:
             raise OrderError(f"{up.filename}: this page is blank. Please choose the right file.")
         return up, img
 
-    def stage_layout(self, kind: str, upload_ids: List[str], count: int = 8, sets: int = 1) -> StagedUpload:
-        """Build an A4 sheet from the customer's uploads and stage it like a normal upload,
+    def detect_corners(self, uid: str) -> Optional[List[List[float]]]:
+        """Where the card / page is in an uploaded photo (fractions 0..1), or None."""
+        _, img = self._source_image(uid, 0)
+        found = scan.detect_corners(img)
+        return [[round(x, 4), round(y, 4)] for x, y in found] if found else None
+
+    def stage_layout(self, kind: str, upload_ids: Optional[List[str]] = None, count: int = 8, sets: int = 1,
+                     front: str = "", back: str = "", style: str = "side", place: str = "top",
+                     paper: str = "A4", look: str = "original",
+                     corners: Optional[Dict[str, Any]] = None, rotation: Optional[Dict[str, int]] = None) -> StagedUpload:
+        """Build a sheet from the customer's uploads and stage it like a normal upload,
         so preview, pricing, payment and printing all work the same way."""
-        ids = [str(u) for u in upload_ids if u][:layouts.MAX_SOURCES]
-        if not ids:
-            raise OrderError("Please add a file first.")
+        corners = corners or {}
+        rotation = rotation or {}
+        ids = [str(u) for u in (upload_ids or []) if u][:layouts.MAX_SOURCES]
+        if look not in scan.FILTERS:
+            look = "original"
+        if paper not in layouts.PAPERS:
+            raise OrderError("Choose A4 or 4×6 paper.")
+        if paper not in self.printer_caps()["papers"]:
+            raise OrderError(f"This shop can't print on {paper} paper right now. Please choose A4.")
+        turn = lambda u: int(rotation.get(u, 0) or 0)
         try:
             if kind == "id_card":
-                front_up, front = self._source_image(ids[0], 0)
-                if len(ids) > 1:
-                    back = self._source_image(ids[1], 0)[1]
-                elif front_up.pages > 1:          # one PDF with front on page 1, back on page 2
-                    back = self._source_image(ids[0], 1)[1]
-                else:
-                    back = None
-                pdf = layouts.id_card_sheet(front, back, int(sets))
-                n = int(sets)
-                name = f"ID card {'front + back' if back is not None else 'front'} ×{n}.pdf"
+                if not front and not back and ids:          # older app: [front, back]
+                    front, back = ids[0], ids[1] if len(ids) > 1 else ""
+                sides_img = {}
+                for side, uid in (("front", front), ("back", back)):
+                    if uid:
+                        sides_img[side] = layouts.prepare_card(self._source_image(uid, 0)[1], corners.get(uid),
+                                                               turn(uid), look)
+                if front and not back and self.get_upload(front) and self.get_upload(front).pages > 1:
+                    # one PDF with the front on page 1, the back on page 2
+                    sides_img["back"] = layouts.prepare_card(self._source_image(front, 1)[1], None, 0, look)
+                if not sides_img:
+                    raise OrderError("Choose the front or the back of the card.")
+                pdf = layouts.id_card_sheet(sides_img.get("front"), sides_img.get("back"), int(sets),
+                                            style=style, place=place, paper=paper, prepared=True)
+                which = "front + back" if len(sides_img) == 2 else ("front" if "front" in sides_img else "back")
+                name = f"ID card {which} ×{int(sets)}.pdf"
             elif kind in layouts.PHOTO_MM:
                 photos = [self._source_image(u, 0)[1] for u in ids]
-                pdf = layouts.photo_sheet(photos, kind, int(count))
+                pdf = layouts.photo_sheet(photos, kind, int(count), paper=paper)
                 total = int(count) * len(photos)
                 name = f"{'Passport' if kind == 'passport' else 'Stamp size'} photos ×{total}.pdf"
+            elif kind == "doc_scan":
+                if not ids:
+                    raise OrderError("Choose a photo of the page.")
+                pages = [layouts.prepare_page(self._source_image(u, 0)[1], corners.get(u), turn(u), look) for u in ids]
+                pdf = layouts.document_pages(pages, paper=paper)
+                name = f"Scanned document ×{len(pages)} page{'s' if len(pages) > 1 else ''}.pdf"
             else:
                 raise OrderError("Unknown layout.")
         except layouts.LayoutError as exc:
@@ -212,12 +242,14 @@ class OrderService:
         try:
             path = folder / "original.pdf"
             path.write_bytes(pdf)
-            pages, kind_, warnings = documents.inspect(path)
+            pages_n, kind_, _ = documents.inspect(path)
+            w, h = documents.page_sizes(path, [0])[0]
             path = vault.encrypt_file(path)
         except Exception:
             shutil.rmtree(folder, ignore_errors=True)
             raise
-        up = StagedUpload(uid, name, folder, path, path, pages, kind_, time.time(), [], layout=kind)
+        up = StagedUpload(uid, name, folder, path, path, pages_n, kind_, time.time(), [], layout=kind,
+                          paper=paper, orient="landscape" if w > h else "portrait")
         with self._uploads_lock:
             self._uploads[uid] = up
         return up
@@ -270,10 +302,10 @@ class OrderService:
             orientation = req.get("orientation", "auto")
             if orientation not in ("auto", "portrait", "landscape"):
                 orientation = "auto"
-            if up.layout:   # made for A4 at true size: never scale it to another paper
-                if "A4" not in caps["papers"]:
-                    raise OrderError("ID card and photo pages need A4 paper, which this shop doesn't have.")
-                paper, orientation = "A4", "portrait"
+            if up.layout:   # made for one paper at true size: never scale it to another
+                paper, orientation = up.paper or "A4", up.orient or "portrait"
+                if paper not in caps["papers"]:
+                    raise OrderError(f"{up.filename}: this shop can't print on {paper} paper right now.")
                 if sides != "one":
                     sides = "one"
             if paper not in caps["papers"]:
