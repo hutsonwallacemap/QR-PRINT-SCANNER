@@ -34,6 +34,8 @@ except ImportError:  # non-Windows dev machine
 DEMO_PRINTER = "Virtual Demo Printer"
 
 DMPAPER = {"Letter": 1, "Legal": 5, "A3": 8, "A4": 9, "A5": 11}
+# Sizes with no fixed Windows number: found per printer by their size (tenths of a mm).
+CUSTOM_PAPERS = {"4x6": (1016, 1524)}
 DMDUP_SIMPLEX, DMDUP_VERTICAL, DMDUP_HORIZONTAL = 1, 2, 3
 MAX_RENDER_DPI = 300
 
@@ -93,12 +95,47 @@ def _capabilities(name: str, port: str) -> Dict[str, object]:
     except Exception:
         pass
     try:
-        ids = set(win32print.DeviceCapabilities(name, port, win32con.DC_PAPERS) or [])
+        id_list = list(win32print.DeviceCapabilities(name, port, win32con.DC_PAPERS) or [])
+        ids = set(id_list)
         if ids:
             caps["papers"] = [k for k, v in DMPAPER.items() if v in ids]
+            sizes = list(win32print.DeviceCapabilities(name, port, win32con.DC_PAPERSIZE) or [])
+            found = find_custom_papers(id_list, sizes)
+            if found:
+                caps["papers"] += list(found)
+                caps["paper_ids"] = found
     except Exception:
         pass
     return caps
+
+
+def _size_xy(s) -> Tuple[int, int]:
+    if isinstance(s, dict):
+        return int(s.get("x", 0)), int(s.get("y", 0))
+    return int(s[0]), int(s[1])
+
+
+def find_custom_papers(ids: List[int], sizes: list, tolerance: int = 30) -> Dict[str, int]:
+    """Driver paper numbers for sizes like 4x6 (101.6 x 152.4 mm), matched by size,
+    either way round, within 3 mm."""
+    found: Dict[str, int] = {}
+    for pid, size in zip(ids, sizes):
+        try:
+            w, h = sorted(_size_xy(size))
+        except Exception:
+            continue
+        for name, (tw, th) in CUSTOM_PAPERS.items():
+            if name not in found and abs(w - tw) <= tolerance and abs(h - th) <= tolerance:
+                found[name] = int(pid)
+    return found
+
+
+def paper_number(printer_name: str, paper: str) -> Optional[int]:
+    if paper in DMPAPER:
+        return DMPAPER[paper]
+    info = printer_info(printer_name)
+    ids = (info or {}).get("caps", {}).get("paper_ids", {}) if info else {}
+    return ids.get(paper) if isinstance(ids, dict) else None
 
 
 _STATUS_FLAGS = [
@@ -233,8 +270,9 @@ def _build_devmode(printer_name: str, spec: PrintSpec, landscape: bool):
         fields = 0
         dm.Orientation = win32con.DMORIENT_LANDSCAPE if landscape else win32con.DMORIENT_PORTRAIT
         fields |= win32con.DM_ORIENTATION
-        if spec.paper_size in DMPAPER:
-            dm.PaperSize = DMPAPER[spec.paper_size]
+        number = paper_number(printer_name, spec.paper_size)
+        if number is not None:
+            dm.PaperSize = number
             fields |= win32con.DM_PAPERSIZE
         dm.Color = win32con.DMCOLOR_COLOR if spec.color else win32con.DMCOLOR_MONOCHROME
         fields |= win32con.DM_COLOR

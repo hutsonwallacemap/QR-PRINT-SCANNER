@@ -519,3 +519,12 @@ def test_static_files_are_revalidated_after_updates(env):
         again = c.get(path, headers={"If-None-Match": r.headers["etag"]})
         assert again.status_code == 304            # unchanged: tiny reply, still fast on 4G
     assert c.get("/admin").headers.get("cache-control") == "no-store"
+
+
+def test_virus_scan_failure_is_not_a_virus():
+    """MpCmdRun exits 2 for a real threat AND for a scan that could not run."""
+    from qrprint import antivirus
+    assert antivirus.verdict(0, b"Scanning x.jpg found no threats.") == antivirus.CLEAN
+    assert antivirus.verdict(2, b"CmdTool: Failed with hr = 0x80508023. Check log") == antivirus.UNAVAILABLE
+    assert antivirus.verdict(2, b"Scanning x.exe found 1 threats.\nThreat information") == antivirus.THREAT
+    assert antivirus.verdict(5, b"") == antivirus.UNAVAILABLE

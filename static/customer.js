@@ -218,22 +218,32 @@ function renderFiles() {
   btn.textContent = busy ? "Uploading…" : ready.length ? `Continue with ${ready.length} file${ready.length > 1 ? "s" : ""}` : "Continue";
 }
 
-// ── ready prints: ID card (front + back), passport / stamp photos ──
-const sp = { kind: "", front: null, back: null, photos: [], sets: 1, count: 8 };
-const SP_TITLES = { id_card: "ID card on A4", passport: "Passport size photos", stamp: "Stamp size photos" };
+// ── ready prints: ID card, passport / stamp photos, document scan ──
+// A "source" is one uploaded photo/PDF: {key, name, upload_id, corners, rotate, status, found, error}
+const sp = { kind: "", front: null, back: null, pages: [], photos: [], sets: 1, count: 8,
+  style: "xerox", place: "top", look: "color", paper: "A4" };
+const SP_TITLES = { id_card: "ID card", passport: "Passport size photos", stamp: "Stamp size photos", doc_scan: "Scan a page" };
 const SP_TIPS = {
-  id_card: "Best result: a clear photo of the card, cropped to its edges on your phone (or the card PDF). White borders are removed automatically.",
+  id_card: "Take the photo from straight above on a dark table. We find the card, straighten it and print it at real card size (85.6×54 mm).",
   passport: "Use a photo with a plain light background, face in the middle. It is cut to 35×45 mm from the centre.",
   stamp: "Use a photo with a plain light background, face in the middle. It is cut to 20×25 mm from the centre.",
+  doc_scan: "Take each page from straight above. We cut the page out, straighten it and clean the background like a scanner.",
 };
 
 function segButtons(el, values, current, label, onPick) {
-  el.innerHTML = values.map((v) => `<button type="button" data-v="${v}" class="${v === current ? "on" : ""}">${label(v)}</button>`).join("");
+  el.innerHTML = values.map((v) => `<button type="button" data-v="${v}" class="${String(v) === String(current) ? "on" : ""}">${label(v)}</button>`).join("");
   el.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
     el.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
-    onPick(+b.dataset.v);
+    onPick(isNaN(+b.dataset.v) ? b.dataset.v : +b.dataset.v);
   }));
 }
+function segStatic(id, onPick) {   // buttons already in the HTML
+  $(id).querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
+    $(id).querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+    onPick(b.dataset.v);
+  }));
+}
+function setSeg(id, v) { $(id).querySelectorAll("button").forEach((x) => x.classList.toggle("on", x.dataset.v === String(v))); }
 
 function setPick(id, list, empty) {
   const names = list && list.length ? [...list].map((f) => f.name).join(", ") : "";
@@ -241,40 +251,210 @@ function setPick(id, list, empty) {
   $(id).parentElement.classList.toggle("has", !!names);
 }
 
+function layoutPapers() { return (shop.layouts && shop.layouts.papers && shop.layouts.papers.length) ? shop.layouts.papers : ["A4"]; }
+
 function closeSpecial() {
   $("spPanel").hidden = true;
   document.querySelectorAll("[data-sp]").forEach((b) => b.classList.remove("on"));
 }
 
 function openSpecial(kind) {
-  Object.assign(sp, { kind, front: null, back: null, photos: [] });
+  Object.assign(sp, { kind, front: null, back: null, pages: [], photos: [] });
+  sp.look = kind === "doc_scan" ? "bw" : "color";
+  if (!layoutPapers().includes(sp.paper) || kind === "doc_scan") sp.paper = "A4";
   document.querySelectorAll("[data-sp]").forEach((b) => b.classList.toggle("on", b.dataset.sp === kind));
   $("spPanel").hidden = false;
   showErr("spErr", "");
   $("spTitle").textContent = SP_TITLES[kind];
   $("spTip").textContent = SP_TIPS[kind];
   $("spCard").hidden = kind !== "id_card";
-  $("spPhotos").hidden = kind === "id_card";
-  ["spFront", "spBack", "spPhotoIn"].forEach((id) => { $(id).value = ""; });
-  setPick("spFrontName", null, "Choose photo or PDF");
-  setPick("spBackName", null, "Choose photo or PDF");
+  $("spPhotos").hidden = !(kind === "passport" || kind === "stamp");
+  $("spDoc").hidden = kind !== "doc_scan";
+  $("spLookField").hidden = !(kind === "id_card" || kind === "doc_scan");
+  setSeg("spLook", sp.look);
+  ["spPhotoIn", "spDocIn"].forEach((id) => { $(id).value = ""; });
   setPick("spPhotoName", null, "Choose photo");
-  if (kind === "id_card") {
-    const max = (shop.layouts && shop.layouts.max_card_sets) || 5;
-    sp.sets = Math.min(sp.sets || 1, max);
-    segButtons($("spSets"), Array.from({ length: max }, (_, i) => i + 1), sp.sets, (v) => String(v), (v) => (sp.sets = v));
-  } else {
-    const counts = (shop.layouts && shop.layouts.photo_counts[kind]) || [8];
-    sp.count = counts.includes(sp.count) ? sp.count : counts[Math.min(2, counts.length - 1)];
-    segButtons($("spCount"), counts, sp.count, (v) => `${v} pcs`, (v) => (sp.count = v));
-  }
+  renderPaper();
+  if (kind === "id_card") { renderSides(); renderCardOptions(); }
+  if (kind === "doc_scan") renderDocPages();
+  if (kind === "passport" || kind === "stamp") renderCounts();
   $("spPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
+function renderPaper() {
+  const papers = sp.kind === "doc_scan" ? ["A4"] : layoutPapers();
+  $("spPaperField").hidden = papers.length < 2;
+  segButtons($("spPaper"), papers, sp.paper, (v) => (v === "4x6" ? "4×6 photo paper" : v), (v) => {
+    sp.paper = v;
+    if (sp.kind === "id_card") renderCardOptions();
+    if (sp.kind === "passport" || sp.kind === "stamp") renderCounts();
+  });
+}
+
+function renderCounts() {
+  const byPaper = (shop.layouts && shop.layouts.photo_counts_by_paper) || { A4: shop.layouts.photo_counts };
+  const counts = (byPaper[sp.paper] || byPaper.A4)[sp.kind] || [8];
+  if (!counts.includes(sp.count)) sp.count = counts[Math.min(2, counts.length - 1)];
+  segButtons($("spCount"), counts, sp.count, (v) => `${v} pcs`, (v) => (sp.count = v));
+}
+
+function renderCardOptions() {
+  const four = sp.paper === "4x6";
+  if (four) sp.style = "xerox";
+  $("spStyle").querySelector('[data-v="side"]').disabled = four;
+  setSeg("spStyle", sp.style);
+  $("spPlaceField").hidden = sp.style !== "xerox";
+  const l = shop.layouts || {};
+  const max = sp.style === "side" ? (l.max_card_sets || 5) : ((l.max_xerox_sets || {})[sp.paper] || 1);
+  sp.sets = Math.min(Math.max(1, sp.sets), max);
+  const label = (v) => sp.style === "xerox" && v === 2 ? "2 (top + bottom)" : String(v);
+  segButtons($("spSets"), Array.from({ length: max }, (_, i) => i + 1), sp.sets, label, (v) => {
+    sp.sets = v;
+    if (sp.style === "xerox" && v > 1) { sp.place = "top"; setSeg("spPlace", "top"); }
+  });
+}
+segStatic("spStyle", (v) => { sp.style = v; renderCardOptions(); });
+segStatic("spPlace", (v) => { sp.place = v; if (v === "center") { sp.sets = 1; renderCardOptions(); } });
+segStatic("spLook", (v) => (sp.look = v));
+
+// ── one source photo: upload at once, then find the card / page in it ──
+async function addSource(file, slot) {
+  const src = { key: Math.random().toString(36).slice(2), name: file.name, status: "uploading", rotate: 0, corners: null, found: false };
+  if (slot === "front" || slot === "back") sp[slot] = src; else sp.pages.push(src);
+  rerenderSources();
+  try {
+    const up = await uploadRaw(file);
+    Object.assign(src, { upload_id: up.upload_id, pages: up.pages, status: "ready" });
+    rerenderSources();
+    if (/\.pdf$/i.test(up.filename || file.name)) return;   // a PDF is already flat
+    const r = await api("/api/layouts/detect", { method: "POST", body: JSON.stringify({ upload_id: up.upload_id }) });
+    src.corners = r.corners; src.found = !!r.corners;
+  } catch (e) {
+    src.status = "error"; src.error = e.message;
+  }
+  rerenderSources();
+}
+function rerenderSources() { if (sp.kind === "id_card") renderSides(); if (sp.kind === "doc_scan") renderDocPages(); }
+
+function sourceCard(src, label, slot) {
+  if (!src) {
+    return `<label class="pick sidepick"><input type="file" data-slot="${slot}" accept="image/*,application/pdf"><span>+ ${label}</span></label>`;
+  }
+  const img = src.upload_id ? `<img src="/api/uploads/${src.upload_id}/preview.png?size=360" alt="" style="transform:rotate(${src.rotate}deg)">` : `<div class="ph">⏳</div>`;
+  const state = src.status === "uploading" ? "Uploading…"
+    : src.status === "error" ? `<span class="ferr">${esc(src.error)}</span>`
+    : (src.pages > 1 || /\.pdf$/i.test(src.name)) ? "PDF ✓"
+    : src.found ? "✓ Found - check corners" : "Set the corners";
+  return `<div class="srcbox"><div class="srcimg">${img}</div>
+    <div class="srcmeta"><b>${esc(label)}</b><div class="small">${state}</div>
+      ${src.status === "ready" ? `<div class="srcacts">
+        ${/\.pdf$/i.test(src.name) ? "" : `<button type="button" class="btn sm" data-crop="${slot}">✂️ Corners</button>`}
+        <button type="button" class="btn sm" data-rot="${slot}">⟳ Turn</button></div>` : ""}</div>
+    <button type="button" class="x" data-rm="${slot}" aria-label="Remove">✕</button></div>`;
+}
+function srcBySlot(slot) { return slot === "front" || slot === "back" ? sp[slot] : sp.pages[+slot]; }
+function wireSources(root) {
+  root.querySelectorAll("input[data-slot]").forEach((inp) => inp.addEventListener("change", (e) => {
+    const f = e.target.files[0]; if (f) addSource(f, inp.dataset.slot);
+  }));
+  root.querySelectorAll("[data-rm]").forEach((b) => b.addEventListener("click", () => {
+    const s = b.dataset.rm;
+    if (s === "front" || s === "back") sp[s] = null; else sp.pages.splice(+s, 1);
+    rerenderSources();
+  }));
+  root.querySelectorAll("[data-rot]").forEach((b) => b.addEventListener("click", () => {
+    const src = srcBySlot(b.dataset.rot); src.rotate = (src.rotate + 90) % 360; rerenderSources();
+  }));
+  root.querySelectorAll("[data-crop]").forEach((b) => b.addEventListener("click", () => openCropper(srcBySlot(b.dataset.crop))));
+}
+function renderSides() {
+  $("sideFront").innerHTML = sourceCard(sp.front, "Front side", "front");
+  $("sideBack").innerHTML = sourceCard(sp.back, "Back side", "back");
+  wireSources($("spCard"));
+}
+function renderDocPages() {
+  $("spDocPages").innerHTML = sp.pages.map((p, i) => sourceCard(p, `Page ${i + 1}`, String(i))).join("");
+  wireSources($("spDocPages"));
+}
+$("spDocIn").addEventListener("change", (e) => {
+  const room = 10 - sp.pages.length;
+  [...e.target.files].slice(0, room).forEach((f) => addSource(f, "page"));
+  showErr("spErr", e.target.files.length > room ? "Up to 10 pages at a time." : "");
+  e.target.value = "";
+});
+
+// ── corner editor ──
+const crop = { src: null, img: null, pts: null, drag: -1, box: null };
+function openCropper(src) {
+  if (!src || !src.upload_id) return;
+  crop.src = src;
+  crop.pts = (src.corners || [[0.05, 0.05], [0.95, 0.05], [0.95, 0.95], [0.05, 0.95]]).map((p) => [...p]);
+  $("cropper").hidden = false; document.body.style.overflow = "hidden";
+  crop.img = new Image();
+  crop.img.onload = drawCrop;
+  crop.img.src = `/api/uploads/${src.upload_id}/preview.png?size=1000`;
+}
+function closeCropper() { $("cropper").hidden = true; document.body.style.overflow = ""; crop.src = null; }
+function drawCrop() {
+  const cv = $("cropCanvas"), stage = $("cropStage"), img = crop.img;
+  if (!img || !img.naturalWidth) return;
+  const dpr = window.devicePixelRatio || 1;
+  const sw = stage.clientWidth - 16, sh = stage.clientHeight - 16;
+  const scale = Math.min(sw / img.naturalWidth, sh / img.naturalHeight);
+  const w = Math.round(img.naturalWidth * scale), h = Math.round(img.naturalHeight * scale);
+  cv.style.width = w + "px"; cv.style.height = h + "px";
+  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  crop.box = { w, h };
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.drawImage(img, 0, 0, w, h);
+  const P = crop.pts.map(([x, y]) => [x * w, y * h]);
+  g.fillStyle = "rgba(15,23,42,.45)";          // dim everything outside the shape
+  g.beginPath(); g.rect(0, 0, w, h); g.moveTo(...P[0]); [P[3], P[2], P[1]].forEach((p) => g.lineTo(...p)); g.closePath(); g.fill("evenodd");
+  g.strokeStyle = "#22c55e"; g.lineWidth = 2.5;
+  g.beginPath(); g.moveTo(...P[0]); P.slice(1).forEach((p) => g.lineTo(...p)); g.closePath(); g.stroke();
+  P.forEach(([x, y]) => {
+    g.beginPath(); g.arc(x, y, 13, 0, Math.PI * 2); g.fillStyle = "rgba(34,197,94,.25)"; g.fill();
+    g.beginPath(); g.arc(x, y, 6, 0, Math.PI * 2); g.fillStyle = "#fff"; g.fill(); g.strokeStyle = "#16a34a"; g.stroke();
+  });
+}
+function cropPoint(e) {
+  const r = $("cropCanvas").getBoundingClientRect();
+  return [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))];
+}
+$("cropCanvas").addEventListener("pointerdown", (e) => {
+  if (!crop.box) return;
+  const [x, y] = cropPoint(e);
+  let best = -1, bd = 1e9;
+  crop.pts.forEach(([px, py], i) => {
+    const d = Math.hypot((px - x) * crop.box.w, (py - y) * crop.box.h);
+    if (d < bd) { bd = d; best = i; }
+  });
+  if (bd < 48) { crop.drag = best; $("cropCanvas").setPointerCapture(e.pointerId); e.preventDefault(); }
+});
+$("cropCanvas").addEventListener("pointermove", (e) => {
+  if (crop.drag < 0) return;
+  crop.pts[crop.drag] = cropPoint(e); drawCrop(); e.preventDefault();
+});
+["pointerup", "pointercancel"].forEach((ev) => $("cropCanvas").addEventListener(ev, () => (crop.drag = -1)));
+window.addEventListener("resize", () => { if (!$("cropper").hidden) drawCrop(); });
+$("cropClose").addEventListener("click", closeCropper);
+$("cropFull").addEventListener("click", () => { crop.pts = [[0, 0], [1, 0], [1, 1], [0, 1]]; drawCrop(); });
+$("cropAuto").addEventListener("click", async () => {
+  try {
+    const r = await api("/api/layouts/detect", { method: "POST", body: JSON.stringify({ upload_id: crop.src.upload_id }) });
+    if (r.corners) { crop.pts = r.corners; drawCrop(); } else toast("Couldn't find it - drag the dots by hand.");
+  } catch (e) { toast(e.message); }
+});
+$("cropDone").addEventListener("click", () => {
+  const full = crop.pts.every(([x, y]) => (x < 0.01 || x > 0.99) && (y < 0.01 || y > 0.99));
+  crop.src.corners = full ? null : crop.pts; crop.src.found = !full;
+  closeCropper(); rerenderSources();
+});
+
+// ── photos (passport / stamp) ──
 document.querySelectorAll("[data-sp]").forEach((b) => b.addEventListener("click", () => openSpecial(b.dataset.sp)));
 $("spClose").addEventListener("click", closeSpecial);
-$("spFront").addEventListener("change", (e) => { sp.front = e.target.files[0] || null; setPick("spFrontName", e.target.files, "Choose photo or PDF"); });
-$("spBack").addEventListener("change", (e) => { sp.back = e.target.files[0] || null; setPick("spBackName", e.target.files, "Choose photo or PDF"); });
 $("spPhotoIn").addEventListener("change", (e) => {
   sp.photos = [...e.target.files].slice(0, 6);
   setPick("spPhotoName", sp.photos, "Choose photo");
@@ -292,31 +472,46 @@ async function uploadRaw(file) {
   }
 }
 
+const ready = (s) => s && s.status === "ready";
 $("spMake").addEventListener("click", async () => {
   showErr("spErr", "");
   const btn = $("spMake");
-  const sources = sp.kind === "id_card" ? [sp.front, sp.back].filter(Boolean) : sp.photos;
-  if (sp.kind === "id_card" ? !sp.front : !sources.length) {
-    showErr("spErr", sp.kind === "id_card" ? "Choose the front side of the card." : "Choose a photo.");
-    return;
-  }
   if (files.length >= shop.limits.max_files) { showErr("spErr", `Maximum ${shop.limits.max_files} files per order.`); return; }
+  const busy = [sp.front, sp.back, ...sp.pages].some((s) => s && s.status === "uploading");
+  if (busy) { showErr("spErr", "Please wait - still uploading."); return; }
+  let body;
+  const corners = {}, rotation = {};
+  const note = (s) => { if (ready(s)) { if (s.corners) corners[s.upload_id] = s.corners; if (s.rotate) rotation[s.upload_id] = s.rotate; } };
+  if (sp.kind === "id_card") {
+    if (!ready(sp.front) && !ready(sp.back)) { showErr("spErr", "Add the front or the back of the card."); return; }
+    [sp.front, sp.back].forEach(note);
+    body = { kind: "id_card", front: ready(sp.front) ? sp.front.upload_id : "", back: ready(sp.back) ? sp.back.upload_id : "",
+      style: sp.style, place: sp.place, sets: sp.sets, look: sp.look, paper: sp.paper, corners, rotation };
+  } else if (sp.kind === "doc_scan") {
+    const pages = sp.pages.filter(ready);
+    if (!pages.length) { showErr("spErr", "Add a photo of the page."); return; }
+    pages.forEach(note);
+    body = { kind: "doc_scan", uploads: pages.map((p) => p.upload_id), look: sp.look, paper: "A4", corners, rotation };
+  } else {
+    if (!sp.photos.length) { showErr("spErr", "Choose a photo."); return; }
+    body = { kind: sp.kind, uploads: [], count: sp.count, paper: sp.paper };
+  }
   btn.disabled = true;
   try {
-    const ids = [];
-    for (let i = 0; i < sources.length; i++) {
-      btn.textContent = sources.length > 1 ? `Uploading ${i + 1} of ${sources.length}…` : "Uploading…";
-      ids.push((await uploadRaw(sources[i])).upload_id);
+    if (sp.kind === "passport" || sp.kind === "stamp") {
+      for (let i = 0; i < sp.photos.length; i++) {
+        btn.textContent = sp.photos.length > 1 ? `Uploading ${i + 1} of ${sp.photos.length}…` : "Uploading…";
+        body.uploads.push((await uploadRaw(sp.photos[i])).upload_id);
+      }
     }
     btn.textContent = "Making your page…";
-    const r = await api("/api/layouts", { method: "POST", body: JSON.stringify({
-      kind: sp.kind, uploads: ids, count: sp.count, sets: sp.sets }) });
+    const r = await api("/api/layouts", { method: "POST", body: JSON.stringify(body) });
     files.push({ key: Math.random().toString(36).slice(2), status: "ready", upload_id: r.upload_id, pages: r.pages,
-      name: r.filename, warnings: r.warnings || [], range: "", layout: r.layout });
-    // photos are almost always wanted in colour
-    if (sp.kind !== "id_card" && shop.caps.color && opts.color_mode !== "color") {
-      $("segColor").querySelector('[data-v="color"]').click();
-    }
+      name: r.filename, warnings: r.warnings || [], range: "", layout: r.layout, paper: r.paper });
+    // photos are almost always wanted in colour; a clean B&W scan in B&W
+    const wantColor = sp.kind === "passport" || sp.kind === "stamp" || (sp.kind === "id_card" && sp.look !== "bw");
+    const target = wantColor && shop.caps.color ? "color" : (sp.look === "bw" ? "bw" : null);
+    if (target && opts.color_mode !== target) $("segColor").querySelector(`[data-v="${target}"]`).click();
     closeSpecial();
     renderFiles();
     toast("Page ready - tap Preview to check it.");

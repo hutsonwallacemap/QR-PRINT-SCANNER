@@ -121,10 +121,22 @@ class ItemReq(BaseModel):
 
 
 class LayoutReq(BaseModel):
-    kind: str                      # id_card | passport | stamp
-    uploads: List[str] = Field(default_factory=list)   # id_card: [front, back?]; photos: 1-6 photos
+    kind: str                      # id_card | passport | stamp | doc_scan
+    uploads: List[str] = Field(default_factory=list)   # photos / document pages (id_card: [front, back?])
+    front: str = ""                # id_card: upload id of the front (optional if back given)
+    back: str = ""                 # id_card: upload id of the back (optional)
     count: int = 8                 # photos: how many of each photo
-    sets: int = 1                  # id_card: cards (front+back) on one A4
+    sets: int = 1                  # id_card: copies of the card on one page
+    style: str = "side"            # id_card: xerox (front above back) | side (side by side)
+    place: str = "top"             # id_card xerox: top (upper half) | center
+    paper: str = "A4"              # A4 | 4x6
+    look: str = "original"         # original | color | bw  (scan filter)
+    corners: Dict[str, List[List[float]]] = Field(default_factory=dict)   # upload id -> 4 corners (0..1)
+    rotation: Dict[str, int] = Field(default_factory=dict)                 # upload id -> 0/90/180/270
+
+
+class DetectReq(BaseModel):
+    upload_id: str
 
 
 class QuoteReq(BaseModel):
@@ -237,7 +249,9 @@ def create_app(ctx: Ctx) -> FastAPI:
                        "color_duplex": s.price_color_duplex or s.price_color,
                        "min_order": s.min_order_amount},
             "layouts": {"photo_sheet_price": s.price_photo_sheet, "id_card_price": s.price_id_card_sheet,
-                        "photo_counts": layouts.PHOTO_COUNTS, "max_card_sets": layouts.MAX_CARD_SETS,
+                        "photo_counts": layouts.PHOTO_COUNTS["A4"], "photo_counts_by_paper": layouts.PHOTO_COUNTS,
+                        "max_card_sets": layouts.MAX_CARD_SETS, "max_xerox_sets": layouts.MAX_XEROX_SETS,
+                        "papers": [p for p in layouts.PAPERS if p in caps["papers"]],
                         "a4": "A4" in caps["papers"]},
             "caps": caps, "payments": orders.payment_options(),
             "counter_mode": s.counter_payment,
@@ -273,9 +287,16 @@ def create_app(ctx: Ctx) -> FastAPI:
             raise HTTPException(403, orders.paused_message())
         if not ctx.upload_limiter.hit(client_ip(request)):
             raise HTTPException(429, "Too many uploads. Please wait a few minutes.")
-        up = orders.stage_layout(body.kind, body.uploads, count=body.count, sets=body.sets)
+        up = orders.stage_layout(body.kind, body.uploads, count=body.count, sets=body.sets, front=body.front,
+                                 back=body.back, style=body.style, place=body.place, paper=body.paper,
+                                 look=body.look, corners=body.corners, rotation=body.rotation)
         return {"upload_id": up.id, "filename": up.filename, "pages": up.pages, "kind": up.kind,
-                "warnings": up.warnings, "layout": up.layout}
+                "warnings": up.warnings, "layout": up.layout, "paper": up.paper}
+
+    @app.post("/api/layouts/detect")
+    def detect_layout_corners(body: DetectReq):
+        """Find the card / page in an uploaded photo, so the customer only checks the corners."""
+        return {"corners": orders.detect_corners(body.upload_id)}
 
     @app.get("/api/uploads/{upload_id}/preview.png")
     def upload_preview(upload_id: str, page: int = 1, size: int = 360):
