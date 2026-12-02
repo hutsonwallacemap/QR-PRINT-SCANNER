@@ -155,6 +155,15 @@ async function loadState() {
   setVal("price_id_card_sheet", s.price_id_card_sheet || "");
   $("razorpay_key_secret").placeholder = s.razorpay_secret_set ? "•••••••• saved (type to change)" : "Key secret";
   $("rzpPill").hidden = !(s.razorpay_key_id && s.razorpay_secret_set);
+  ["zoho_account_id", "zoho_api_key", "zoho_client_id"].forEach((k) => setVal(k, s[k]));
+  $("zoho_client_secret").placeholder = s.zoho_secret_set ? "•••••••• saved (type to change)" : "Client secret";
+  $("zoho_test_mode").checked = !!s.zoho_test_mode;
+  $("zohoPill").hidden = !s.zoho_connected;
+  $("zohoPill").textContent = s.zoho_test_mode ? "connected · sandbox" : "connected";
+  if (document.activeElement !== $("online_gateway")) $("online_gateway").value = s.online_gateway || "auto";
+  $("gatewayNow").textContent = "Now: " + ({ razorpay: "Razorpay", zoho: "Zoho Payments" }[s.gateway_active]
+    || "no online gateway (UPI / counter only)");
+  $("zohoRedirect").textContent = location.origin.replace(/\/\/[^:/]+/, "//localhost") + "/api/admin/zoho/callback";
   $("enable_tunnel").checked = s.enable_tunnel;
   $("manual_duplex_reverse").checked = s.manual_duplex_reverse;
   if (document.activeElement !== $("duplex_mode")) $("duplex_mode").value = s.duplex_mode || "auto";
@@ -262,9 +271,30 @@ document.querySelectorAll("[data-save]").forEach((btn) => btn.addEventListener("
     else body[k] = el.value;
   }
   btn.disabled = true;
-  if (await saveSettings(body) && body.razorpay_key_secret) $("razorpay_key_secret").value = "";
+  if (await saveSettings(body)) {
+    if (body.razorpay_key_secret) $("razorpay_key_secret").value = "";
+    if (body.zoho_client_secret) $("zoho_client_secret").value = "";
+  }
   btn.disabled = false;
 }));
+$("zohoConnect").addEventListener("click", async () => {
+  try {
+    const r = await api("/api/admin/zoho/connect", { method: "POST" });
+    if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
+      toast("Do Connect Zoho on the shop PC itself (Zoho sends you back to localhost).", 7000);
+    }
+    window.open(r.url, "_blank", "noopener");
+  } catch (ex) { toast(ex.message, 6000); }
+});
+$("zohoCheck").addEventListener("click", async () => {
+  try { const r = await api("/api/admin/zoho-check", { method: "POST" }); toast(r.message, 5000); loadState(); }
+  catch (ex) { toast(ex.message, 7000); }
+});
+$("zohoDisconnect").addEventListener("click", async () => {
+  if (!confirm("Disconnect Zoho Payments? Customers can't pay with Zoho until you connect again.")) return;
+  try { await api("/api/admin/zoho/disconnect", { method: "POST" }); toast("Zoho disconnected"); loadState(); }
+  catch (ex) { toast(ex.message); }
+});
 $("rzpCheck").addEventListener("click", async () => {
   try { toast((await api("/api/admin/razorpay-check", { method: "POST" })).message, 5000); } catch (ex) { toast(ex.message, 6000); }
 });

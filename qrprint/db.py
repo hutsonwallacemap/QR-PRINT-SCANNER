@@ -348,7 +348,7 @@ class Database:
               SUM(CASE WHEN status IN ('awaiting_payment','waiting_approval','waiting_flip','queued','printing') THEN 1 ELSE 0 END) AS pending,
               SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed,
               SUM(CASE WHEN paid=1 THEN amount_paise ELSE 0 END) AS collected_paise,
-              SUM(CASE WHEN paid=1 AND pay_method='razorpay' THEN amount_paise ELSE 0 END) AS online_paise,
+              SUM(CASE WHEN paid=1 AND pay_method IN ('razorpay','zoho') THEN amount_paise ELSE 0 END) AS online_paise,
               SUM(CASE WHEN status='printed' AND paid=0 THEN amount_paise ELSE 0 END) AS unpaid_printed_paise
             FROM orders WHERE day=?
             """,

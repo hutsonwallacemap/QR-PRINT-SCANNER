@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional
 from . import antivirus, documents, layouts, printer, scan, vault
 from .config import FILES_DIR, VIRTUAL_PRINT_DIR, MAX_COPIES, MAX_FILE_MB, MAX_FILES_PER_ORDER, PAPER_SIZES, SettingsStore
 from .db import Database, today
-from .payments import PaymentError, Razorpay
+from .payments import PaymentError, Razorpay, ZohoPay
 
 logger = logging.getLogger("qrprint.orders")
 
@@ -64,6 +64,8 @@ class OrderService:
         self._stop = threading.Event()
         self._threads: List[threading.Thread] = []
         self.razorpay_factory = lambda s: Razorpay(s.razorpay_key_id, s.razorpay_key_secret)
+        self.zoho_factory = lambda s: ZohoPay(s.zoho_account_id, s.zoho_client_id, s.zoho_client_secret,
+                                              s.zoho_refresh_token)
         self.print_output_dir: Optional[Path] = None  # tests: capture virtual-printer output
         self.worker_state = "idle"
         self.printer_problem: Optional[Dict[str, Any]] = None   # set while the queue is held
@@ -341,12 +343,13 @@ class OrderService:
     # ── create ────────────────────────────────────────────────────────
     def payment_options(self) -> Dict[str, bool]:
         s = self.settings.data
-        online = s.razorpay_enabled or s.upi_enabled
+        gw = s.gateway
+        online = bool(gw) or s.upi_enabled
         counter = s.counter_payment in ("confirm", "print_first")
         if not online and not counter:
             counter = True  # never leave customers with no way to pay
-        return {"online": online, "razorpay": s.razorpay_enabled, "upi": s.upi_enabled and not s.razorpay_enabled,
-                "counter": counter}
+        return {"online": online, "razorpay": gw == "razorpay", "zoho": gw == "zoho",
+                "upi": s.upi_enabled and not gw, "counter": counter}
 
     def create_order(self, items_req: List[Dict[str, Any]], customer_name: str, pay_method: str,
                      client_ref: str = "") -> Dict[str, Any]:
@@ -373,8 +376,7 @@ class OrderService:
         order_id = secrets.token_hex(8)
         token = self.db.next_token()
         now = time.time()
-        method = "free" if amount == 0 else ("razorpay" if pay_method == "online" and s.razorpay_enabled
-                                            else "upi" if pay_method == "online" else "counter")
+        method = "free" if amount == 0 else ((s.gateway or "upi") if pay_method == "online" else "counter")
         order = {
             "id": order_id, "access_key": secrets.token_urlsafe(18), "token": token, "day": today(),
             "customer_name": (customer_name or "").strip()[:60], "status": "awaiting_payment",
@@ -390,6 +392,14 @@ class OrderService:
                 logger.warning("Razorpay order failed: %s", exc)
                 raise OrderError("Online payment is not available right now. Please choose Pay at Counter.")
             order["rzp_order_id"] = rz["id"]
+            order["message"] = "Waiting for online payment"
+        elif method == "zoho":
+            try:   # the gateway's order id lives in rzp_order_id for every gateway
+                order["rzp_order_id"] = self.zoho_factory(s).create_session(
+                    amount, f"Print token {token}", f"T{token}-{order_id}")
+            except PaymentError as exc:
+                logger.warning("Zoho Payments session failed: %s", exc)
+                raise OrderError("Online payment is not available right now. Please choose Pay at Counter.")
             order["message"] = "Waiting for online payment"
         elif method == "upi":
             order["message"] = "Pay by UPI, then show the payment to the shopkeeper"
@@ -460,6 +470,29 @@ class OrderService:
             return False
         self._payment_done(order["id"], paid=True, ref=rzp_payment_id, rzp_payment_id=rzp_payment_id)
         return True
+
+    def reconcile_online(self, order: Dict[str, Any], force: bool = False) -> bool:
+        """Ask the gateway (Razorpay or Zoho) whether an awaiting order was paid."""
+        if order["pay_method"] == "zoho":
+            return self.reconcile_zoho(order, force)
+        return self.reconcile_razorpay(order, force)
+
+    def reconcile_zoho(self, order: Dict[str, Any], force: bool = False) -> bool:
+        """Read the payment session back from Zoho: paid only if Zoho says so, for the full amount."""
+        if order["status"] != "awaiting_payment" or order["pay_method"] != "zoho" or not order["rzp_order_id"]:
+            return False
+        now = time.time()
+        if not force and order.get("last_checked_at") and now - order["last_checked_at"] < 8:
+            return False
+        self.db.update_order(order["id"], last_checked_at=now)
+        try:
+            pid = self.zoho_factory(self.settings.data).find_paid(order["rzp_order_id"], order["amount_paise"])
+        except PaymentError as exc:
+            logger.info("Zoho Payments check failed for %s: %s", order["id"], exc)
+            return False
+        if pid:
+            return self._payment_done(order["id"], paid=True, ref=pid, rzp_payment_id=pid)
+        return False
 
     def reconcile_razorpay(self, order: Dict[str, Any], force: bool = False) -> bool:
         """Ask Razorpay if an awaiting order was paid (customer may have closed the page)."""
@@ -682,16 +715,15 @@ class OrderService:
         now = time.time()
         # 1) Razorpay: catch payments where the customer closed the page.
         for o in self.db.orders_with_status(["awaiting_payment"]):
-            if o["pay_method"] == "razorpay" and s.razorpay_enabled:
+            if (o["pay_method"] == "razorpay" and s.razorpay_enabled) or (o["pay_method"] == "zoho" and s.zoho_enabled):
                 if o.get("last_checked_at") is None or now - o["last_checked_at"] >= 20:
-                    self.reconcile_razorpay(o, force=True)
+                    self.reconcile_online(o, force=True)
             # 2) Expire unpaid orders.
             fresh = self.db.get_order(o["id"])
             if fresh and fresh["status"] == "awaiting_payment" and \
                     now - fresh["created_at"] > s.payment_timeout_minutes * 60:
                 # Give Razorpay one last check so a late payment is never lost.
-                if fresh["pay_method"] == "razorpay" and s.razorpay_enabled and \
-                        self.reconcile_razorpay(fresh, force=True):
+                if fresh["pay_method"] in ("razorpay", "zoho") and self.reconcile_online(fresh, force=True):
                     continue
                 self.db.transition(o["id"], ["awaiting_payment"], status="expired", completed_at=now,
                                    message="Payment not received in time - order expired")
