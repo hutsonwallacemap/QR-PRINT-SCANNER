@@ -54,7 +54,10 @@ def _tie_to_me(proc: subprocess.Popen):
         import win32job
         job = win32job.CreateJobObject(None, "")
         info = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
-        info["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        # BREAKAWAY_OK: the app updater must be able to start a helper OUTSIDE this job,
+        # or closing the watchdog kills the helper halfway through the update.
+        info["BasicLimitInformation"]["LimitFlags"] |= (win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                                                         | win32job.JOB_OBJECT_LIMIT_BREAKAWAY_OK)
         win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, info)
         handle = win32api.OpenProcess(win32con.PROCESS_SET_QUOTA | win32con.PROCESS_TERMINATE, False, proc.pid)
         win32job.AssignProcessToJobObject(job, handle)
