@@ -461,10 +461,13 @@ def test_manual_two_sided_real_print(env):
 
 
 def test_colour_and_bw_go_to_their_own_printers(env, monkeypatch):
-    if not HAS_PDF_PRINTER:
+    # Any second installed printer will do (GitHub's Windows Server has no "XPS Document Writer").
+    others = [p["name"] for p in printer.list_printers() if p["name"] != PDF_PRINTER]
+    if not HAS_PDF_PRINTER or not others:
         pytest.skip("needs two installed printers")
+    colour = "Microsoft XPS Document Writer" if "Microsoft XPS Document Writer" in others else others[0]
     c, s = env["client"], env["settings"]
-    s.update(counter_payment="print_first", printer_name=PDF_PRINTER, printer_color="Microsoft XPS Document Writer")
+    s.update(counter_payment="print_first", printer_name=PDF_PRINTER, printer_color=colour)
     used = []
     monkeypatch.setattr(printer, "print_document",
                         lambda path, target, spec, **k: used.append((target, spec.color)) or len(spec.page_indices))
@@ -473,7 +476,7 @@ def test_colour_and_bw_go_to_their_own_printers(env, monkeypatch):
         {"upload_id": a["upload_id"], "color_mode": "bw"},
         {"upload_id": b["upload_id"], "color_mode": "color"}]}).json()
     wait_status(env, o["id"], ["printed", "failed"])
-    assert used == [(PDF_PRINTER, False), ("Microsoft XPS Document Writer", True)]
+    assert used == [(PDF_PRINTER, False), (colour, True)]
 
 
 def test_two_sided_modes(env, monkeypatch):
