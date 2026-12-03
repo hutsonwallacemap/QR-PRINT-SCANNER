@@ -48,7 +48,8 @@ export function parseReleaseJson(repo, data) {
   if (!/^\d+(\.\d+){1,3}$/.test(v) || !/^[0-9a-f]{64}$/.test(sha)) return null;
   const base = `https://github.com/${repo}/releases/download/v${v}/`;
   return { version: v, prerelease: false, published_at: String(data.published_at || ""),
-    notes: String(data.notes || "").slice(0, 300), url: base + (data.exe || "QRPrintShop.exe"),
+    notes: (Array.isArray(data.notes) ? data.notes.join(" ") : String(data.notes || "")).trim().slice(0, 300),
+    url: base + (data.exe || "QRPrintShop.exe"),
     zip_url: base + (data.zip || "QRPrintShop.zip"), sha256: sha };
 }
 

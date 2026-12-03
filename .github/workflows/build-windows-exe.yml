@@ -71,7 +71,7 @@ jobs:
           Compress-Archive -Path dist/QRPrintShop.exe -DestinationPath dist/QRPrintShop.zip -Force
           # The platform reads this small file (github.com download, no API rate limit).
           $v = (python -c "import qrprint; print(qrprint.__version__)").Trim()
-          $msg = (git log -1 --format=%B).Trim()
+          $msg = ((git log -1 --format=%B) -join " ").Trim()
           if ($msg.Length -gt 300) { $msg = $msg.Substring(0, 300) }
           @{ version = $v; sha256 = $h; notes = $msg; exe = "QRPrintShop.exe"; zip = "QRPrintShop.zip";
              published_at = (Get-Date).ToUniversalTime().ToString("o") } | ConvertTo-Json | Set-Content -Encoding utf8 dist/release.json
