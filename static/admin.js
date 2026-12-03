@@ -131,6 +131,8 @@ async function loadState() {
   if (lic.status === "suspended") alerts.push(["bad", lic.message + " Open the Subscription tab to pay."]);
   else if (lic.status === "grace" || lic.status === "bill_due") alerts.push(["", lic.message + " See the Subscription tab."]);
   if (lic.announcement) alerts.push(["", lic.announcement]);
+  const upd = state.update || {};
+  if (upd.offer) alerts.push(["", `New app version ${upd.offer.version} is ready - Subscription tab → Update now.`]);
   renderSubscription();
   const sec = state.security || {};
   $("tfaOff").hidden = !!sec.totp; $("tfaOn").hidden = !sec.totp;
@@ -406,13 +408,64 @@ function renderSubscription() {
       <div><div class="who">${esc(b.period)} · ${rupees(b.amount_paise)}</div>
         <div class="msg">${(b.details && b.details.lines || []).map((l) => esc(l.label)).join(" · ")}</div>
         <div class="msg">Due ${new Date(b.due_at * 1000).toLocaleDateString()} · orders pause after ${new Date(b.pause_at * 1000).toLocaleDateString()} if unpaid</div>
+        <div class="btnrow" style="margin-top:8px">${b.invoice_url ? `<a class="btn sm" href="${esc(b.invoice_url)}" target="_blank" rel="noopener">Invoice</a>` : ""}
+          ${lic.online_bill_pay ? `<button class="btn sm primary" data-paybill="${esc(b.period)}">Pay ${rupees(b.amount_paise)} online</button>` : ""}</div>
         ${b.claimed ? `<div class="claimed">Payment sent - waiting for confirmation</div>` : `
         <div class="btnrow" style="margin-top:8px"><input id="ref_${esc(b.period)}" placeholder="UPI reference / UTR" style="max-width:220px">
           <button class="btn sm ok" data-claim="${esc(b.period)}">I have paid</button></div>`}</div>
       <div class="qrbox">${b.upi ? `<img src="/api/admin/platform/bill-qr.png?period=${encodeURIComponent(b.period)}&t=${Date.now()}" alt="UPI QR" style="width:150px;height:150px">
         <div class="muted small">Scan with any UPI app</div>` : `<div class="muted small">Ask the QR Print Shop team how to pay.</div>`}</div>
     </div>`).join("") : `<div class="muted">No bills to pay. 🎉</div>`;
+  const recent = lic.recent_bills || [];
+  $("subRecent").innerHTML = recent.length ? recent.map((r) => `<div class="order" style="grid-template-columns:1fr auto;margin-bottom:8px">
+      <div><div class="who">${esc(r.period)} · ${rupees(r.amount_paise)}</div>
+        <div class="msg">${r.status === "paid" ? "Paid" + (r.paid_at ? " on " + new Date(r.paid_at * 1000).toLocaleDateString() : "") : r.status === "waived" ? "Waived" : "Unpaid"}</div></div>
+      <a class="btn sm" href="${esc(r.invoice_url)}" target="_blank" rel="noopener">${r.status === "paid" ? "Receipt" : "Invoice"}</a></div>`).join("")
+    : `<div class="muted">No invoices yet.</div>`;
+  renderUpdate();
 }
+function renderUpdate() {
+  const u = (state && state.update) || {}, st = u.status || {};
+  const offer = u.offer;
+  $("updInfo").innerHTML = `This app: <b>v${esc(state.version)}</b>` + (offer ? ` · <span class="pill awaiting_payment">v${esc(offer.version)} available</span>` +
+    (offer.notes ? `<div class="msg" style="margin-top:6px">${esc(offer.notes)}</div>` : "") : ` · <span class="pill printed">up to date</span>`);
+  $("updNow").hidden = !(offer && u.can_install) || st.state === "downloading" || st.state === "installing";
+  $("updNote").textContent = st.state === "downloading" ? `Downloading… ${st.progress || 0}%`
+    : st.state === "installing" ? "Installing - the app closes and opens again in a few seconds."
+    : st.state === "error" ? "Update failed: " + st.error
+    : offer && !u.can_install ? "Updates install only in the QRPrintShop.exe app."
+    : offer && offer.auto ? "It installs by itself when no customer is printing or paying." : "";
+}
+$("updNow").addEventListener("click", async () => {
+  if (!confirm("Install the new version now? The app restarts (about 20 seconds). Don't start a print meanwhile.")) return;
+  try { await api("/api/admin/update", { method: "POST" }); toast("Downloading the update…", 5000); setTimeout(loadState, 2000); }
+  catch (ex) { toast(ex.message, 6000); }
+});
+// pay a platform bill online (Razorpay checkout of the platform owner)
+let rzpScript = null;
+function loadRzp() {
+  if (window.Razorpay) return Promise.resolve();
+  if (!rzpScript) rzpScript = new Promise((res, rej) => { const s = document.createElement("script");
+    s.src = "https://checkout.razorpay.com/v1/checkout.js"; s.onload = res; s.onerror = () => { rzpScript = null; rej(new Error("Could not load the payment page. Check internet.")); };
+    document.head.appendChild(s); });
+  return rzpScript;
+}
+$("subBills").addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-paybill]"); if (!b) return;
+  const period = b.dataset.paybill;
+  b.disabled = true;
+  try {
+    const o = await api("/api/admin/platform/bill-order", { method: "POST", body: JSON.stringify({ period }) });
+    await loadRzp();
+    new window.Razorpay({ key: o.key_id, order_id: o.order_id, amount: o.amount, currency: "INR", name: o.name, description: o.description,
+      handler: async (resp) => {
+        try { await api("/api/admin/platform/bill-paid", { method: "POST", body: JSON.stringify({ period, ...resp }) });
+          toast("Paid. Thank you!", 5000); setTimeout(loadState, 1500); }
+        catch (ex) { toast(ex.message, 7000); }
+      },
+      modal: { ondismiss: () => (b.disabled = false) } }).open();
+  } catch (ex) { toast(ex.message, 6000); b.disabled = false; }
+});
 $("subBills").addEventListener("click", async (e) => {
   const b = e.target.closest("button[data-claim]"); if (!b) return;
   const ref = ($("ref_" + b.dataset.claim) || {}).value || "";

@@ -78,6 +78,7 @@ def build_payload(ctx, target_url: str = "") -> Dict[str, Any]:
         "info": {
             "printers": printers[:10],
             "settings": {"price_bw": s.price_bw, "price_color": s.price_color, "razorpay": s.razorpay_enabled,
+                         "zoho": s.zoho_enabled,
                          "upi": s.upi_enabled, "counter": s.counter_payment, "duplex_mode": s.duplex_mode,
                          "accepting_orders": s.accepting_orders, "auto_print": s.auto_print,
                          "two_step": s.admin_totp_enabled, "virus_scan": s.virus_scan},
@@ -117,6 +118,22 @@ def sync(ctx, target_url: str = "") -> Optional[str]:
     ctx.orders.licence = {**DEFAULT_LICENCE, **lic}
     save_licence(ctx.orders.licence)
     return None
+
+
+def bill_order(ctx, period: str) -> Dict[str, Any]:
+    """Start paying a platform bill online (the platform owner's Razorpay)."""
+    s = ctx.settings.data
+    return _post(s.registry_url, "/api/shop/bill-order",
+                 {"shop_id": s.shop_id, "secret": s.registry_secret, "period": period})
+
+
+def bill_paid(ctx, period: str, rz: Dict[str, str]) -> Dict[str, Any]:
+    s = ctx.settings.data
+    return _post(s.registry_url, "/api/shop/bill-paid",
+                 {"shop_id": s.shop_id, "secret": s.registry_secret, "period": period,
+                  "razorpay_order_id": rz.get("razorpay_order_id", ""),
+                  "razorpay_payment_id": rz.get("razorpay_payment_id", ""),
+                  "razorpay_signature": rz.get("razorpay_signature", "")})
 
 
 def claim_paid(ctx, period: str, ref: str) -> None:
