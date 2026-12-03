@@ -55,6 +55,7 @@ $("logout").addEventListener("click", async () => { await api("/api/super/logout
 
 // ── routing ──
 const VIEWS = { overview: loadOverview, shops: loadShops, shop: (a) => loadShop(decodeURIComponent(a || "")), bills: loadBills,
+  updates: loadUpdates,
   activity: loadAudit, team: loadTeam, settings: loadSettings, account: loadAccount };
 function route() {
   const h = (location.hash || "#overview").slice(1);
@@ -216,6 +217,7 @@ async function loadShop(id) {
   $("pfBw").value = p.per_side_bw_paise / 100; $("pfColor").value = p.per_side_color_paise / 100; $("pfPct").value = p.commission_bp / 100;
   $("pfTrial").value = p.plan_type === "trial" ? Math.max(0, Math.ceil((p.trial_ends - Date.now() / 1000) / 86400)) : 30;
   $("pfOverride").value = s.override || ""; $("pfNotes").value = s.notes || ""; $("pfMsg").textContent = "";
+  $("pfPilot").checked = s.channel === "beta";
   $("planForm").querySelectorAll("input,select,textarea").forEach((el) => (el.disabled = !can("staff")));
   showPlanRows();
   $("sdBills").innerHTML = d.bills.map((b) => {
@@ -251,7 +253,8 @@ function showPlanRows() { document.querySelectorAll("#planForm [data-plan]").for
 $("pfType").addEventListener("change", showPlanRows);
 $("planForm").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const t = $("pfType").value, body = { plan_type: t, override: $("pfOverride").value, notes: $("pfNotes").value };
+  const t = $("pfType").value, body = { plan_type: t, override: $("pfOverride").value, notes: $("pfNotes").value,
+    channel: $("pfPilot").checked ? "beta" : "stable" };
   if (t === "monthly") body.monthly_fee_paise = Math.round($("pfMonthly").value * 100);
   if (t === "per_print") Object.assign(body, { per_side_bw_paise: Math.round($("pfBw").value * 100),
     per_side_color_paise: Math.round($("pfColor").value * 100), commission_bp: Math.round($("pfPct").value * 100) });
@@ -315,13 +318,50 @@ async function loadBills() {
 }
 $("billFilter").addEventListener("change", () => loadBills().catch((ex) => toast(ex.message)));
 
+// ── app updates ──
+async function loadUpdates(refresh) {
+  const d = await api("/api/super/releases" + (refresh === true ? "?refresh=1" : ""));
+  $("dlLink").textContent = location.origin + "/download";
+  $("relRepo").textContent = "from github.com/" + d.repo;
+  $("relChecked").textContent = (d.error ? "GitHub: " + d.error + " · " : "") + (d.checked_at ? "checked " + ago(d.checked_at) : "");
+  const count = {};
+  d.shops.forEach((s) => (count[s.version] = (count[s.version] || 0) + 1));
+  $("relTable").innerHTML = d.releases.length ? `<thead><tr><th>Version</th><th>Published</th><th>Shops on it</th><th>What's new</th><th></th></tr></thead><tbody>` +
+    d.releases.map((r, i) => `<tr><td><b>${esc(r.version)}</b> ${r.version === d.stable ? `<span class="pill active">all shops</span>` : i === 0 ? `<span class="pill trial">pilots</span>` : ""}</td>
+      <td>${esc(r.published_at ? new Date(r.published_at).toLocaleDateString("en-IN", { day: "numeric", month: "short" }) : "")}</td>
+      <td class="num">${num(count[r.version] || 0)}</td>
+      <td class="muted" style="white-space:normal;max-width:380px">${esc(r.notes)}</td>
+      <td>${r.version !== d.stable && can("owner") ? `<button class="btn sm primary" data-promote="${esc(r.version)}">Send to all shops</button>` : ""}
+        <a class="btn sm" href="${esc(r.url)}">Download</a></td></tr>`).join("") + "</tbody>"
+    : `<tr><td class="empty">No version published yet. Publishing a version tag on GitHub builds and publishes one.</td></tr>`;
+  const vs = Object.keys(count).sort((a, b) => (a < b ? 1 : -1));
+  $("relShops").innerHTML = d.shops.length ? `<thead><tr><th>Shop</th><th>Version</th><th>Group</th><th>Seen</th></tr></thead><tbody>` +
+    d.shops.map((s) => `<tr class="click" data-id="${esc(s.shop_id)}"><td><b>${esc(s.name || s.shop_id)}</b><div class="muted small">${esc(s.shop_id)}</div></td>
+      <td>${esc(s.version || "?")} ${d.stable && s.version !== d.stable ? `<span class="pill grace">not ${esc(d.stable)}</span>` : ""}</td>
+      <td>${s.channel === "beta" ? `<span class="pill trial">pilot</span>` : "all"}</td>
+      <td><span class="pill ${s.online ? "online" : "offline"}">${s.online ? "Online" : esc(ago(s.last_seen))}</span></td></tr>`).join("") + "</tbody>"
+    : `<tr><td class="empty">No shops yet.</td></tr>`;
+  void vs;
+}
+$("relRefresh").addEventListener("click", () => loadUpdates(true).catch((ex) => toast(ex.message, 5000)));
+$("dlCopy").addEventListener("click", async () => { try { await navigator.clipboard.writeText($("dlLink").textContent); toast("Link copied"); } catch { toast("Select the link and copy it"); } });
+$("relShops").addEventListener("click", (e) => { const tr = e.target.closest("tr[data-id]"); if (tr) location.hash = "shop/" + encodeURIComponent(tr.dataset.id); });
+$("relTable").addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-promote]"); if (!b) return;
+  if (!confirm(`Send version ${b.dataset.promote} to ALL shops? Each shop gets "Update now" (or installs by itself when idle).`)) return;
+  try { await api("/api/super/releases/promote", { method: "POST", body: JSON.stringify({ version: b.dataset.promote }) });
+    toast("Sent to all shops. They pick it up within 5 minutes."); loadUpdates(); }
+  catch (ex) { toast(ex.message, 6000); }
+});
+
 // ── activity ──
 const ACTIONS = { login: "Signed in", login_failed: "Failed sign-in", logout: "Signed out", logout_all_devices: "Signed out on all devices",
   logout_everyone: "Signed everyone out", shop_changed: "Changed shop", shop_removed: "Removed shop", bill_paid: "Marked bill paid",
   bill_waive: "Waived bill", bill_reopen: "Reopened bill", bill_edit: "Changed bill amount", bill_reminder: "Sent reminder",
   bill_paid_online: "Shop paid bill online", settings_changed: "Changed settings", admin_added: "Added team member",
   admin_changed: "Changed team member", admin_removed: "Removed team member", two_step_on: "Turned on 2-step",
-  two_step_off: "Turned off 2-step", password_changed: "Changed password", export: "Downloaded CSV" };
+  two_step_off: "Turned off 2-step", password_changed: "Changed password", export: "Downloaded CSV",
+  release_to_all: "Sent version to all shops" };
 async function loadAudit() {
   const ev = (await api("/api/super/audit?limit=300")).events;
   $("auditTable").innerHTML = ev.length ? `<thead><tr><th>When</th><th>Who</th><th>What</th><th>On</th><th>Details</th><th>From</th></tr></thead><tbody>` +

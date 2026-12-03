@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from . import __version__
-from .config import DATA_DIR
+from .config import DATA_DIR, PORT
 
 logger = logging.getLogger("qrprint.updater")
 
@@ -42,7 +42,8 @@ def available(licence: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if not str(u.get("url", "")).startswith("https://") or not re.fullmatch(r"[0-9a-f]{64}", str(u.get("sha256", "")).lower()):
         return None
     return {"version": str(u["version"]), "url": str(u["url"]), "sha256": str(u["sha256"]).lower(),
-            "notes": str(u.get("notes", ""))[:300], "auto": bool(u.get("auto"))}
+            "notes": str(u.get("notes", ""))[:300], "auto": bool(u.get("auto")),
+            "failed_before": failed_marker(str(u["version"])).exists()}
 
 
 def can_self_update() -> bool:
@@ -71,25 +72,49 @@ def _download(url: str, dst: Path) -> str:
     return h.hexdigest()
 
 
-def swap_script(new_exe: Path, target: Path) -> str:
-    """A small Windows batch file: stop the app, keep a .bak, copy the new EXE in, start it."""
+def failed_marker(version: str) -> Path:
+    return UPDATE_DIR / f"failed-{re.sub(r'[^0-9.]', '', version)}"
+
+
+def swap_script(new_exe: Path, target: Path, version: str = "", port: int = PORT, marker: Optional[Path] = None) -> str:
+    """A small Windows batch file: stop the app, keep a .bak, copy the new EXE in, start it,
+    (waits use "ping": "timeout" quits at once when there is no console window)
+    and make sure it really runs the new version. If it doesn't answer within ~3 minutes,
+    put the old EXE back, start that, and mark this version as failed."""
     image = target.name
+    marker = marker or failed_marker(version)
+    check = ("powershell -NoProfile -ExecutionPolicy Bypass -Command \"try { $j = Invoke-RestMethod -Uri "
+             f"'http://127.0.0.1:{port}/healthz' -TimeoutSec 15; if ($j.version -eq '{version}') {{ exit 0 }} }} catch {{}}; exit 1\"")
     return "\r\n".join([
         "@echo off",
-        "timeout /t 3 /nobreak >nul",
+        "ping -n 4 127.0.0.1 >nul",
         f'taskkill /IM "{image}" /F >nul 2>&1',
-        "timeout /t 2 /nobreak >nul",
+        "ping -n 3 127.0.0.1 >nul",
         f'copy /Y "{target}" "{target}.bak" >nul 2>&1',
         "set n=0",
         ":retry",
         f'copy /Y "{new_exe}" "{target}" >nul 2>&1 && goto ok',
         "set /a n+=1",
         "if %n% geq 30 goto fail",
-        "timeout /t 2 /nobreak >nul",
+        "ping -n 3 127.0.0.1 >nul",
         "goto retry",
         ":ok",
-        f'del "{new_exe}" >nul 2>&1',
         f'start "" "{target}"',
+        "set h=0",
+        ":health",
+        "ping -n 31 127.0.0.1 >nul",
+        f"{check} && goto healthy",
+        "set /a h+=1",
+        "if %h% lss 6 goto health",
+        ":rollback",
+        f'taskkill /IM "{image}" /F >nul 2>&1',
+        "ping -n 3 127.0.0.1 >nul",
+        f'copy /Y "{target}.bak" "{target}" >nul 2>&1',
+        f'echo rolled back> "{marker}"',
+        f'start "" "{target}"',
+        'del "%~f0" & exit',
+        ":healthy",
+        f'del "{new_exe}" >nul 2>&1',
         'del "%~f0" & exit',
         ":fail",
         f'start "" "{target}"',
@@ -119,7 +144,7 @@ def install(info: Dict[str, Any]) -> None:
         status.update(state="installing", progress=100)
         target = Path(sys.executable)
         script = Path(tempfile.gettempdir()) / "qrprint_update.cmd"
-        script.write_text(swap_script(new_exe, target), encoding="utf-8")
+        script.write_text(swap_script(new_exe, target, info["version"]), encoding="utf-8")
         flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) \
             | getattr(subprocess, "CREATE_NO_WINDOW", 0)
         subprocess.Popen(["cmd", "/c", str(script)], creationflags=flags, close_fds=True)
@@ -139,6 +164,8 @@ def maybe_auto(ctx) -> None:
     """Install by itself when the platform asks for it and nothing is printing or waiting."""
     info = available(getattr(ctx.orders, "licence", {}))
     if not info or not info["auto"] or not can_self_update() or status["state"] in ("downloading", "installing"):
+        return
+    if failed_marker(info["version"]).exists():   # it was tried and rolled back: don't loop; owner can still press Update
         return
     busy = ctx.db.orders_with_status(["queued", "printing", "waiting_flip", "waiting_approval"])
     import time

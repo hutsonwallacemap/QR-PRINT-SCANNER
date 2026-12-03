@@ -24,10 +24,26 @@ def test_versions_and_offer_rules():
 
 def test_swap_script_keeps_backup_and_restarts(tmp_path):
     target = tmp_path / "new final qr scan" / "QRPrintShop (1).exe"
-    script = updater.swap_script(tmp_path / "QRPrintShop-99.exe", target)
+    script = updater.swap_script(tmp_path / "QRPrintShop-99.exe", target, "99.0.0")
     assert f'taskkill /IM "{target.name}" /F' in script
     assert f'copy /Y "{target}" "{target}.bak"' in script
-    assert f'start "" "{target}"' in script and script.count("start \"\"") == 2      # restarts even if the copy fails
+    assert f'start "" "{target}"' in script and script.count("start \"\"") == 3      # new, rollback, copy failed
+    assert "timeout /t" not in script and "ping -n 31 127.0.0.1" in script               # waits work without a console
+    assert "$j.version -eq '99.0.0'" in script and ":rollback" in script
+    assert f'copy /Y "{target}.bak" "{target}"' in script and "failed-99.0.0" in script
+
+
+def test_rolled_back_version_is_not_retried_by_itself(tmp_path, monkeypatch, env):
+    monkeypatch.setattr(updater, "UPDATE_DIR", tmp_path)
+    monkeypatch.setattr(updater, "can_self_update", lambda: True)
+    monkeypatch.setitem(updater.status, "state", "idle")
+    started = []
+    monkeypatch.setattr(updater, "start", lambda info: started.append(info["version"]))
+    env["orders"].licence = {**env["orders"].licence, "update": GOOD}
+    updater.failed_marker("99.0.0").write_text("rolled back")
+    assert updater.available(env["orders"].licence)["failed_before"] is True
+    updater.maybe_auto(env["ctx"])
+    assert started == []
 
 
 def test_wrong_checksum_is_never_installed(tmp_path, monkeypatch):

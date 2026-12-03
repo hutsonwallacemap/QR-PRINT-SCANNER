@@ -28,6 +28,7 @@
       <a href="#overview" data-view="overview">Overview</a>
       <a href="#shops" data-view="shops">Shops <span class="count" id="navShops"></span></a>
       <a href="#bills" data-view="bills">Bills <span class="count warn" id="navBills" hidden></span></a>
+      <a href="#updates" data-view="updates">App updates</a>
       <a href="#activity" data-view="activity" data-min="staff">Activity</a>
       <a href="#team" data-view="team" data-min="owner">Team</a>
       <a href="#settings" data-view="settings" data-min="owner">Settings</a>
@@ -98,6 +99,7 @@
               <option value="suspended">Pause now</option>
             </select></label>
           <label>Private notes<textarea id="pfNotes" rows="2" maxlength="2000"></textarea></label>
+          <label class="check"><input type="checkbox" id="pfPilot"> Pilot shop: gets new app versions first</label>
           <div class="btnrow" data-min="staff"><button class="btn primary">Save</button><span class="muted small" id="pfMsg"></span></div>
         </form>
       </div>
@@ -120,6 +122,31 @@
       <div class="panel flush"><div class="tablewrap"><table id="billTable"></table></div></div>
       <p class="muted small">Bills are made automatically for each finished month. Shops pay to your UPI ID (or online, if set up);
         tap <b>Mark paid</b> when UPI money arrives. <b>WhatsApp</b> / <b>SMS</b> open a ready reminder on your phone or PC: you press send.</p>
+    </section>
+
+    <!-- APP UPDATES -->
+    <section id="v-updates" class="view" hidden>
+      <header class="vh"><h2>App updates</h2>
+        <div class="btnrow"><span class="muted small" id="relChecked"></span><button class="btn sm" id="relRefresh">Check GitHub now</button></div></header>
+      <div class="panel">
+        <div class="ph"><h3>Download link for new shops</h3></div>
+        <div class="btnrow"><code id="dlLink" class="copy"></code><button class="btn sm" id="dlCopy">Copy</button>
+          <span class="muted small">Always the version you sent to all shops. Send this link instead of a zip.</span></div>
+      </div>
+      <div class="panel">
+        <div class="ph"><h3>How it works</h3></div>
+        <ol class="small" style="margin:0;padding-left:1.2em">
+          <li>A new version is published on GitHub (QRPrintShop.exe with its SHA-256).</li>
+          <li><b>Pilot shops</b> get it at once. Mark 1-2 trusted shops as pilot on their shop page.</li>
+          <li>When the pilots look fine for a day or two, press <b>Send to all shops</b>.</li>
+          <li>Shops see "Update now" (or it installs by itself when idle, if switched on in Settings). If the new
+            version doesn't start, the shop's app goes back to the old one by itself.</li>
+        </ol>
+      </div>
+      <div class="panel flush"><div class="ph pad"><h3>Published versions</h3><span class="muted small" id="relRepo"></span></div>
+        <div class="tablewrap"><table id="relTable"></table></div></div>
+      <div class="panel flush"><div class="ph pad"><h3>Shops by version</h3></div>
+        <div class="tablewrap"><table id="relShops"></table></div></div>
     </section>
 
     <!-- ACTIVITY -->

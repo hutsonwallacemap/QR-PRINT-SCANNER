@@ -4,6 +4,7 @@
 import qrcode from "qrcode-generator";
 import * as billing from "./billing.js";
 import { getSetting, setSetting } from "./db.js";
+import { newest, releases, releasesRepo } from "./releases.js";
 import {
   checkPassword, hashPassword, hmacSha256Hex, newTotpSecret, randomHex, safeEqual, sha256Hex, totpUri, totpVerify,
 } from "./crypto.js";
@@ -104,6 +105,16 @@ async function route(req, ctx) {
     return invoicePage(db, shopId, period);
   }
 
+  if (M === "GET" && (path === "/download" || path === "/download/zip")) {
+    const cfg = await billing.settings(db);
+    const list = await releases(db, env, now, { repo: releasesRepo(env, cfg) });
+    const rel = list.find((r) => r.version === cfg.latest_version) || newest(list);
+    const target = path === "/download/zip" ? (rel && rel.zip_url) : (cfg.update_url && (!rel || rel.version === cfg.latest_version)
+      ? cfg.update_url : rel && rel.url);
+    if (!target) return html("<h3>No download is published yet.</h3>", 404);
+    return new Response(null, { status: 302, headers: { Location: target, ...NO_STORE } });
+  }
+
   // ── shop app ──
   if (M === "POST" && path === "/api/registry/heartbeat") return heartbeat(await body(req), db, now);
   if (M === "POST" && path === "/api/shop/sync") return sync(await body(req), db, env, now, url.origin);
@@ -200,6 +211,12 @@ async function sync(b, db, env, now, origin) {
   const lic = await billing.licence(db, shop, cfg, now);
   lic.received = orders.length;
   lic.online_bill_pay = platformRazorpay(env) !== null;
+  if (shop.channel === "beta") {          // pilot shop: newest release straight from GitHub
+    const rel = newest(await releases(db, env, now, { repo: releasesRepo(env, cfg) }));
+    if (rel && billing.versionLess(shop.version, rel.version)) {
+      lic.update = { version: rel.version, url: rel.url, sha256: rel.sha256, notes: rel.notes, auto: cfg.auto_update === "1" };
+    }
+  }
   // invoices / receipts for the shop's dashboard (unpaid bills + the last 6 months)
   for (const bl of lic.bills) bl.invoice_url = origin + await invoicePath(db, shop.shop_id, bl.period);
   const recent = await db.all("SELECT period, amount_paise, status, paid_at FROM bills WHERE shop_id=$1 " +
@@ -387,7 +404,7 @@ const sessionCookie = (req, value, maxAge) => {
 function shopRow(shop, lic, now, cfg) {
   return {
     shop_id: shop.shop_id, name: shop.name, phone: shop.phone, address: shop.address,
-    version: shop.version, first_seen: shop.first_seen, last_seen: shop.last_seen,
+    version: shop.version, first_seen: shop.first_seen, last_seen: shop.last_seen, channel: shop.channel || "stable",
     outdated: Boolean(cfg && cfg.latest_version && billing.versionLess(shop.version, cfg.latest_version)),
     online: now - shop.last_seen < ONLINE_AFTER,
     mobile_link: Boolean(shop.target_url) && now - shop.url_updated_at < ONLINE_AFTER,
@@ -660,6 +677,29 @@ async function superApi(req, ctx, path, M, now) {
         (o.amount_paise / 100).toFixed(2), o.bw_sides, o.color_sides, o.sheets, o.files]));
   }
 
+  if (M === "GET" && path === "/api/super/releases") {
+    const cfg = await billing.settings(db);
+    const repo = releasesRepo(env, cfg);
+    const list = await releases(db, env, now, { force: new URL(req.url).searchParams.get("refresh") === "1", repo });
+    const shops = await db.all("SELECT shop_id, name, version, channel, last_seen FROM shops ORDER BY name");
+    let cache = {};
+    try { cache = JSON.parse((await getSetting(db, "releases_cache", "{}")) || "{}"); } catch { cache = {}; }
+    return json({ repo, releases: list, stable: cfg.latest_version, auto_update: cfg.auto_update === "1",
+      shops: shops.map((s) => ({ ...s, online: now - s.last_seen < ONLINE_AFTER })), checked_at: cache.at || 0, error: cache.error || "" });
+  }
+  if (M === "POST" && path === "/api/super/releases/promote") {
+    await requireAdmin(req, ctx, now, "owner");
+    const b = await body(req);
+    const cfg = await billing.settings(db);
+    const rel = (await releases(db, env, now, { force: true, repo: releasesRepo(env, cfg) })).find((r) => r.version === String(b.version || ""));
+    if (!rel) throw new HttpError(404, "That version is not published on GitHub (with QRPrintShop.exe and its SHA-256).");
+    for (const [k, v] of [["latest_version", rel.version], ["update_url", rel.url], ["update_sha256", rel.sha256], ["update_notes", rel.notes]]) {
+      await setSetting(db, k, v);
+    }
+    await log("release_to_all", rel.version, rel.url);
+    return json({ ok: true, version: rel.version });
+  }
+
   if (M === "GET" && path === "/api/super/overview") {
     const shops = await allShops(db, now);
     const [ps, pe] = billing.monthBounds(billing.periodOf(now));
@@ -727,6 +767,10 @@ async function superApi(req, ctx, path, M, now) {
         ch.override = b.override;
       }
       if ("notes" in b) ch.notes = str(b.notes, 2000);
+      if ("channel" in b) {
+        if (!["stable", "beta"].includes(b.channel)) throw new HttpError(400, "Unknown update group.");
+        ch.channel = b.channel;
+      }
       if ("trial_days_from_now" in b) {
         ch.trial_ends = now + Math.max(0, Math.min(int(b.trial_days_from_now), 365)) * billing.DAY;
         ch.plan_type = "trial";
@@ -816,6 +860,7 @@ async function superApi(req, ctx, path, M, now) {
         if (k === "update_sha256" && v && !/^[0-9a-fA-F]{64}$/.test(v)) throw new HttpError(400, "SHA-256 must be 64 letters/numbers.");
         if (k === "latest_version" && v && !/^\d+(\.\d+){1,3}$/.test(v)) throw new HttpError(400, "Version looks like 4.2.0");
         if (k === "auto_update") v = v === "1" || v === "true" ? "1" : "0";
+        if (k === "releases_repo" && v && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(v)) throw new HttpError(400, "Repository looks like owner/name");
         if (k === "update_sha256") v = v.toLowerCase();
         await setSetting(db, k, v.slice(0, 500));
         changed.push(k);

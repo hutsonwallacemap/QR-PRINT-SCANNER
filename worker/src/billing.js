@@ -26,6 +26,7 @@ export const DEFAULTS = {
   update_sha256: "",
   update_notes: "",
   auto_update: "0",                     // "1": shops install by themselves when idle
+  releases_repo: "",                    // GitHub "owner/repo" with the app releases (empty: default)
 };
 
 /** "4.2.0" < "4.10.1" etc. Unknown / empty versions count as oldest. */
