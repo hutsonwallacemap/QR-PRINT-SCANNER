@@ -113,3 +113,6 @@ tr:last-child td { border-bottom: 0; }
 .modal { position: fixed; inset: 0; background: rgba(10,16,20,.45); display: grid; place-items: center; padding: 16px; z-index: 20; }
 .modal .panel { width: min(420px, 100%); }
 #teamTable select { width: auto; padding: 4px 8px; }
+.form label.check { display: flex; align-items: center; gap: 8px; color: var(--ink); }
+.form label.check input { width: auto; }
+code.copy { background: var(--soft); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; overflow-wrap: anywhere; }

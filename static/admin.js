@@ -434,6 +434,7 @@ function renderUpdate() {
     : st.state === "installing" ? "Installing - the app closes and opens again in a few seconds."
     : st.state === "error" ? "Update failed: " + st.error
     : offer && !u.can_install ? "Updates install only in the QRPrintShop.exe app."
+    : offer && offer.failed_before ? "The last try of this version didn't start, so the old version was put back. Press Update now to try again."
     : offer && offer.auto ? "It installs by itself when no customer is printing or paying." : "";
 }
 $("updNow").addEventListener("click", async () => {

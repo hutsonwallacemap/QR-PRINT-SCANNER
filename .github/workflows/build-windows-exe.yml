@@ -1,34 +1,88 @@
 name: Build Windows EXE
 
+# main: test + build (artifact). Tag v4.3.0 etc.: test + build + publish a GitHub Release
+# with QRPrintShop.exe, QRPrintShop.zip and the SHA-256 in the notes. The platform reads
+# the newest release from GitHub: pilot shops get it at once, the rest after "Send to all".
+
 on:
   push:
     branches: [ main ]
     tags: [ 'v*' ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
+      - name: Tag must match the app version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $v = (python -c "import qrprint; print(qrprint.__version__)").Trim()
+          if ("v$v" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} but qrprint/__init__.py says $v" }
+
       - name: Install
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
+
       - name: Test
-        run: python -m pytest
-      - name: Get Cloudflare tunnel (bundled so shops install nothing)
+        id: test
+        run: python -m pytest -q -rf --junitxml=test-report.xml
+
+      - name: Show failing tests (readable without signing in)
+        if: failure() && steps.test.outcome == 'failure'
+        shell: python
         run: |
-          mkdir bin
+          import xml.etree.ElementTree as ET
+          root = ET.parse("test-report.xml").getroot()
+          for tc in root.iter("testcase"):
+              for f in list(tc.findall("failure")) + list(tc.findall("error")):
+                  msg = ((f.get("message") or "") + " | " + (f.text or "")[-600:]).replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+                  print(f"::error title={tc.get('classname')}.{tc.get('name')}::{msg[:1500]}")
+
+      - name: Get Cloudflare tunnel (bundled so shops install nothing)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force bin | Out-Null
           Invoke-WebRequest https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe -OutFile bin/cloudflared.exe
+
       - name: Build
         run: >
           pyinstaller --noconfirm --onefile --windowed --name QRPrintShop
-          --add-data "static;static" --add-binary "bin/cloudflared.exe;." --hidden-import win32timezone --collect-submodules uvicorn run.py
+          --add-data "static;static" --add-binary "bin/cloudflared.exe;." --hidden-import win32timezone
+          --collect-submodules uvicorn --exclude-module pymupdf4llm --exclude-module pymupdf_layout --exclude-module pytest run.py
+
+      - name: Checksum and zip
+        id: sum
+        shell: pwsh
+        run: |
+          $h = (Get-FileHash dist/QRPrintShop.exe -Algorithm SHA256).Hash.ToLower()
+          "sha=$h" >> $env:GITHUB_OUTPUT
+          Compress-Archive -Path dist/QRPrintShop.exe -DestinationPath dist/QRPrintShop.zip -Force
+
       - uses: actions/upload-artifact@v4
         with:
           name: QRPrintShop-Windows
-          path: dist/QRPrintShop.exe
+          path: |
+            dist/QRPrintShop.exe
+            dist/QRPrintShop.zip
+
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $msg = (git log -1 --format=%B).Trim()
+          $notes = "SHA256: ${{ steps.sum.outputs.sha }}`n`n$msg"
+          gh release create "${{ github.ref_name }}" dist/QRPrintShop.exe dist/QRPrintShop.zip --title "QR Print Shop ${{ github.ref_name }}" --notes "$notes"

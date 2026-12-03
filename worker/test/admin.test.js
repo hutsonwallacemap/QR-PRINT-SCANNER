@@ -234,3 +234,64 @@ describe("shops pay their bill online", () => {
     expect(bill).toEqual({ status: "paid", ref: "pay_1" });
   });
 });
+
+describe("releases from GitHub: pilots first, then everyone, and /download", () => {
+  const SHA = "b".repeat(64);
+  const gh = [
+    { tag_name: "v4.3.0", draft: false, prerelease: false, published_at: "2026-12-10T10:00:00Z",
+      body: `SHA256: ${SHA}\n\nCard photos fixed`,
+      assets: [{ name: "QRPrintShop.exe", browser_download_url: "https://github.com/o/r/releases/download/v4.3.0/QRPrintShop.exe" },
+        { name: "QRPrintShop.zip", browser_download_url: "https://github.com/o/r/releases/download/v4.3.0/QRPrintShop.zip" }] },
+    { tag_name: "v4.2.0", draft: false, published_at: "2026-12-03T10:00:00Z", body: "first",
+      assets: [{ name: "QRPrintShop.exe", digest: `sha256:${"c".repeat(64)}`, browser_download_url: "https://github.com/o/r/releases/download/v4.2.0/QRPrintShop.exe" }] },
+    { tag_name: "v9.9.9", draft: true, body: `SHA256: ${SHA}`, assets: [] },
+    { tag_name: "v5.0.0", draft: false, body: "no exe, no checksum", assets: [] },
+  ];
+
+  it("pilot shop gets the newest; others only after 'Send to all'; /download follows", async () => {
+    let calls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url) => {
+      calls++;
+      expect(String(url)).toContain("api.github.com/repos/");
+      return new Response(JSON.stringify(gh), { status: 200 });
+    }));
+    const pilot = client(), other = client();
+    await pilot("POST", "/api/shop/sync", { shop_id: "pilot-shop", secret: SECRET, version: "4.2.0" }, { admin: false });
+    await other("POST", "/api/shop/sync", { shop_id: "other-shop", secret: SECRET, version: "4.2.0" }, { admin: false });
+    const o = await owner();
+    expect((await o("POST", "/api/super/shops/pilot-shop", { channel: "beta" })).status).toBe(200);
+
+    const rel = (await o("GET", "/api/super/releases")).data;
+    expect(rel.releases.map((r) => r.version)).toEqual(["4.3.0", "4.2.0"]);          // drafts / no checksum ignored
+    expect(rel.releases[1].sha256).toBe("c".repeat(64));                               // from GitHub's asset digest
+
+    const p = (await pilot("POST", "/api/shop/sync", { shop_id: "pilot-shop", secret: SECRET, version: "4.2.0" }, { admin: false })).data;
+    expect(p.update).toMatchObject({ version: "4.3.0", sha256: SHA });
+    const x = (await other("POST", "/api/shop/sync", { shop_id: "other-shop", secret: SECRET, version: "4.2.0" }, { admin: false })).data;
+    expect(x.update).toBeNull();                                                        // not yet for everyone
+
+    expect((await o("POST", "/api/super/releases/promote", { version: "7.0.0" })).status).toBe(404);
+    expect((await o("POST", "/api/super/releases/promote", { version: "4.3.0" })).status).toBe(200);
+    const y = (await other("POST", "/api/shop/sync", { shop_id: "other-shop", secret: SECRET, version: "4.2.0" }, { admin: false })).data;
+    expect(y.update).toMatchObject({ version: "4.3.0", url: gh[0].assets[0].browser_download_url, sha256: SHA });
+
+    const dl = await client()("GET", "/download", undefined, { admin: false });
+    expect(dl.status).toBe(302);
+    expect(dl.headers.get("location")).toBe(gh[0].assets[0].browser_download_url);
+    expect((await client()("GET", "/download/zip", undefined, { admin: false })).headers.get("location")).toContain("QRPrintShop.zip");
+    expect(calls).toBeLessThanOrEqual(3);                                               // cached, not every sync
+    const staff = client();
+    await o("POST", "/api/super/admins", { username: "ravi", role: "staff", password: "staff-pass-123" });
+    await staff("POST", "/api/super/login", { username: "ravi", password: "staff-pass-123" });
+    expect((await staff("POST", "/api/super/releases/promote", { version: "4.2.0" })).status).toBe(403);
+  });
+
+  it("GitHub down: keeps working with what it had", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("rate limited", { status: 403 })));
+    const o = await owner();
+    const rel = (await o("GET", "/api/super/releases?refresh=1")).data;
+    expect(rel.releases).toEqual([]);
+    expect(rel.error).toContain("GitHub 403");
+    expect((await client()("GET", "/download", undefined, { admin: false })).status).toBe(404);
+  });
+});

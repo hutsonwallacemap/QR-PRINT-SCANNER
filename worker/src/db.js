@@ -94,6 +94,8 @@ export const SCHEMA = [
   `ALTER TABLE bills ADD COLUMN IF NOT EXISTS original_amount_paise BIGINT`,
   `ALTER TABLE bills ADD COLUMN IF NOT EXISTS note TEXT NOT NULL DEFAULT ''`,
   `ALTER TABLE bills ADD COLUMN IF NOT EXISTS pay_order_id TEXT NOT NULL DEFAULT ''`,
+  // pilot shops get new app versions first ("beta"); the rest stay on "stable"
+  `ALTER TABLE shops ADD COLUMN IF NOT EXISTS channel TEXT NOT NULL DEFAULT 'stable'`,
 ];
 
 /** Tables the platform's limited database login must be allowed to use. */
