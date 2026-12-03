@@ -85,3 +85,31 @@ export function totpUri(secret, account, issuer = "QR Print Shop") {
   const e = encodeURIComponent;
   return `otpauth://totp/${e(issuer)}:${e(account)}?secret=${secret}&issuer=${e(issuer)}&digits=6&period=30`;
 }
+
+// ── team passwords (PBKDF2-SHA256) ────────────────────────────────────
+// 10,000 rounds: slow for an attacker with a stolen copy, still inside the free
+// Workers CPU budget per login. Logins are also rate limited.
+const PBKDF2_ROUNDS = 10000;
+
+export function randomHex(bytes = 24) {
+  const a = new Uint8Array(bytes);
+  crypto.getRandomValues(a);
+  return hex(a);
+}
+
+async function pbkdf2(password, saltHex, rounds) {
+  const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
+  const salt = new Uint8Array(saltHex.match(/../g).map((h) => parseInt(h, 16)));
+  return hex(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: rounds }, key, 256));
+}
+
+export async function hashPassword(password) {
+  const salt = randomHex(16);
+  return `pbkdf2$${PBKDF2_ROUNDS}$${salt}$${await pbkdf2(password, salt, PBKDF2_ROUNDS)}`;
+}
+
+export async function checkPassword(password, stored) {
+  const [kind, rounds, salt, want] = String(stored || "").split("$");
+  if (kind !== "pbkdf2" || !salt || !want) return false;
+  return safeEqual(await pbkdf2(String(password || ""), salt, Number(rounds) || PBKDF2_ROUNDS), want);
+}

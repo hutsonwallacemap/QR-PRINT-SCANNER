@@ -60,7 +60,45 @@ export const SCHEMA = [
   )`,
   `CREATE TABLE IF NOT EXISTS platform_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS login_attempts (ip TEXT NOT NULL, at DOUBLE PRECISION NOT NULL)`,
+  // team members besides the owner (the owner logs in with SUPERADMIN_PASSWORD)
+  `CREATE TABLE IF NOT EXISTS admins (
+    username     TEXT PRIMARY KEY,
+    name         TEXT NOT NULL DEFAULT '',
+    role         TEXT NOT NULL DEFAULT 'viewer',
+    pw_hash      TEXT NOT NULL,
+    totp_secret  TEXT NOT NULL DEFAULT '',
+    active       BIGINT NOT NULL DEFAULT 1,
+    created_at   DOUBLE PRECISION NOT NULL,
+    last_login   DOUBLE PRECISION
+  )`,
+  // server-side logins: logging out really ends them
+  `CREATE TABLE IF NOT EXISTS admin_sessions (
+    id          TEXT PRIMARY KEY,
+    username    TEXT NOT NULL,
+    created_at  DOUBLE PRECISION NOT NULL,
+    expires_at  DOUBLE PRECISION NOT NULL,
+    ip          TEXT NOT NULL DEFAULT '',
+    revoked     BIGINT NOT NULL DEFAULT 0
+  )`,
+  // who changed what
+  `CREATE TABLE IF NOT EXISTS admin_audit (
+    at        DOUBLE PRECISION NOT NULL,
+    username  TEXT NOT NULL,
+    ip        TEXT NOT NULL DEFAULT '',
+    action    TEXT NOT NULL,
+    target    TEXT NOT NULL DEFAULT '',
+    detail    TEXT NOT NULL DEFAULT ''
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_admin_audit_at ON admin_audit(at)`,
+  // bills: corrected amount + note, and the online payment (Razorpay order) for a bill
+  `ALTER TABLE bills ADD COLUMN IF NOT EXISTS original_amount_paise BIGINT`,
+  `ALTER TABLE bills ADD COLUMN IF NOT EXISTS note TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE bills ADD COLUMN IF NOT EXISTS pay_order_id TEXT NOT NULL DEFAULT ''`,
 ];
+
+/** Tables the platform's limited database login must be allowed to use. */
+export const PLATFORM_TABLES = ["shops", "shop_orders", "bills", "platform_settings", "login_attempts",
+  "admins", "admin_sessions", "admin_audit"];
 
 // BIGINT (20) and NUMERIC (1700) arrive as strings by default; we want numbers.
 const toNum = (v) => (v === null || v === undefined ? v : Number(v));

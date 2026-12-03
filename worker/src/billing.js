@@ -15,7 +15,34 @@ export const DEFAULTS = {
   bill_due_days: "5",                   // days after month end
   grace_days: "7",                      // then new orders pause
   announcement: "",
+  // on invoices
+  biz_name: "",
+  biz_address: "",
+  biz_phone: "",
+  biz_gstin: "",
+  // shop app updates (the newest app, where to download it, its SHA-256)
+  latest_version: "",
+  update_url: "",
+  update_sha256: "",
+  update_notes: "",
+  auto_update: "0",                     // "1": shops install by themselves when idle
 };
+
+/** "4.2.0" < "4.10.1" etc. Unknown / empty versions count as oldest. */
+export function versionLess(a, b) {
+  const pa = String(a || "0").split(".").map((x) => parseInt(x, 10) || 0);
+  const pb = String(b || "0").split(".").map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) < (pb[i] || 0);
+  }
+  return false;
+}
+
+export function updateFor(shopVersion, cfg) {
+  if (!cfg.latest_version || !cfg.update_url || !versionLess(shopVersion, cfg.latest_version)) return null;
+  return { version: cfg.latest_version, url: cfg.update_url, sha256: cfg.update_sha256,
+    notes: cfg.update_notes, auto: cfg.auto_update === "1" };
+}
 
 export const PLAN_TYPES = ["trial", "monthly", "per_print", "free"];
 
@@ -184,6 +211,7 @@ export function licenceFrom(shop, cfg, now, unpaidRows, thisMonth) {
       "commission_bp", "trial_ends"].map((k) => [k, shop[k]])),
     this_month: { ...EMPTY_USAGE, ...(thisMonth || {}) },
     bills, upi_id: cfg.upi_id, announcement: cfg.announcement,
+    update: updateFor(shop.version, cfg),
   };
   const done = (status, can, message) => Object.assign(out, { status, can_take_orders: can, message });
 
