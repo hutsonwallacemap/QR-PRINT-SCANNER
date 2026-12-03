@@ -62,13 +62,19 @@ jobs:
           --add-data "static;static" --add-binary "bin/cloudflared.exe;." --hidden-import win32timezone
           --collect-submodules uvicorn --exclude-module pymupdf4llm --exclude-module pymupdf_layout --exclude-module pytest run.py
 
-      - name: Checksum and zip
+      - name: Checksum, zip and release.json
         id: sum
         shell: pwsh
         run: |
           $h = (Get-FileHash dist/QRPrintShop.exe -Algorithm SHA256).Hash.ToLower()
           "sha=$h" >> $env:GITHUB_OUTPUT
           Compress-Archive -Path dist/QRPrintShop.exe -DestinationPath dist/QRPrintShop.zip -Force
+          # The platform reads this small file (github.com download, no API rate limit).
+          $v = (python -c "import qrprint; print(qrprint.__version__)").Trim()
+          $msg = (git log -1 --format=%B).Trim()
+          if ($msg.Length -gt 300) { $msg = $msg.Substring(0, 300) }
+          @{ version = $v; sha256 = $h; notes = $msg; exe = "QRPrintShop.exe"; zip = "QRPrintShop.zip";
+             published_at = (Get-Date).ToUniversalTime().ToString("o") } | ConvertTo-Json | Set-Content -Encoding utf8 dist/release.json
 
       - uses: actions/upload-artifact@v4
         with:
@@ -85,4 +91,4 @@ jobs:
         run: |
           $msg = (git log -1 --format=%B).Trim()
           $notes = "SHA256: ${{ steps.sum.outputs.sha }}`n`n$msg"
-          gh release create "${{ github.ref_name }}" dist/QRPrintShop.exe dist/QRPrintShop.zip --title "QR Print Shop ${{ github.ref_name }}" --notes "$notes"
+          gh release create "${{ github.ref_name }}" dist/QRPrintShop.exe dist/QRPrintShop.zip dist/release.json --title "QR Print Shop ${{ github.ref_name }}" --notes "$notes"

@@ -291,7 +291,28 @@ describe("releases from GitHub: pilots first, then everyone, and /download", () 
     const o = await owner();
     const rel = (await o("GET", "/api/super/releases?refresh=1")).data;
     expect(rel.releases).toEqual([]);
-    expect(rel.error).toContain("GitHub 403");
+    expect(rel.error).toContain("GitHub API 403");
     expect((await client()("GET", "/download", undefined, { admin: false })).status).toBe(404);
+  });
+
+  it("API refused (shared Cloudflare address): release.json from github.com still works", async () => {
+    const sha = "d".repeat(64);
+    vi.stubGlobal("fetch", vi.fn(async (url) => {
+      if (String(url).includes("api.github.com")) return new Response("rate limited", { status: 403 });
+      expect(String(url)).toBe("https://github.com/hutsonwallacemap/QR-PRINT-SCANNER/releases/latest/download/release.json");
+      return new Response("﻿" + JSON.stringify({ version: "4.3.1", sha256: sha, notes: "Fix", exe: "QRPrintShop.exe", zip: "QRPrintShop.zip" }));
+    }));
+    const pilot = client();
+    await pilot("POST", "/api/shop/sync", { shop_id: "pilot-shop", secret: SECRET, version: "4.2.0" }, { admin: false });
+    const o = await owner();
+    await o("POST", "/api/super/shops/pilot-shop", { channel: "beta" });
+    const rel = (await o("GET", "/api/super/releases?refresh=1")).data;
+    expect(rel.releases.map((r) => [r.version, r.sha256])).toEqual([["4.3.1", sha]]);
+    expect(rel.releases[0].url).toBe("https://github.com/hutsonwallacemap/QR-PRINT-SCANNER/releases/download/v4.3.1/QRPrintShop.exe");
+    const p = (await pilot("POST", "/api/shop/sync", { shop_id: "pilot-shop", secret: SECRET, version: "4.2.0" }, { admin: false })).data;
+    expect(p.update).toMatchObject({ version: "4.3.1", sha256: sha });
+    expect((await o("POST", "/api/super/releases/promote", { version: "4.3.1" })).status).toBe(200);
+    const dl = await client()("GET", "/download", undefined, { admin: false });
+    expect(dl.headers.get("location")).toBe(rel.releases[0].url);
   });
 });
