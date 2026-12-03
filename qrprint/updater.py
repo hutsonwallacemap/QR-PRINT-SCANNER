@@ -76,7 +76,34 @@ def failed_marker(version: str) -> Path:
     return UPDATE_DIR / f"failed-{re.sub(r'[^0-9.]', '', version)}"
 
 
-def swap_script(new_exe: Path, target: Path, version: str = "", port: int = PORT, marker: Optional[Path] = None) -> str:
+def launch_hidden(cmdline: list) -> None:
+    """Start the update helper so that it outlives this app:
+    - outside the watchdog's job (closing the watchdog would kill it otherwise),
+    - with a hidden console of its own (no Windows Terminal pop-ups on Windows 11).
+    If Windows won't let it leave the job, start it through WMI (never part of our job)."""
+    no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+    breakaway = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
+    quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+    try:
+        subprocess.Popen(cmdline, creationflags=no_window | group | breakaway, **quiet)
+        return
+    except OSError as exc:
+        logger.info("Could not leave the job (%s); starting the update through WMI", exc)
+    import win32com.client  # type: ignore
+    wmi = win32com.client.GetObject("winmgmts:root\\cimv2")
+    startup = wmi.Get("Win32_ProcessStartup").SpawnInstance_()
+    startup.ShowWindow = 0
+    wmi.Get("Win32_Process").Create(subprocess.list2cmdline(cmdline), None, startup)
+
+
+def write_script(path: Path, text: str) -> None:
+    """Exact bytes: write_text would turn every \\r\\n into \\r\\r\\n on Windows."""
+    path.write_bytes(text.encode("utf-8"))
+
+
+def swap_script(new_exe: Path, target: Path, version: str = "", port: int = PORT, marker: Optional[Path] = None,
+                wait: int = 30, tries: int = 6) -> str:
     """A small Windows batch file: stop the app, keep a .bak, copy the new EXE in, start it,
     (waits use "ping": "timeout" quits at once when there is no console window)
     and make sure it really runs the new version. If it doesn't answer within ~3 minutes,
@@ -99,25 +126,25 @@ def swap_script(new_exe: Path, target: Path, version: str = "", port: int = PORT
         "ping -n 3 127.0.0.1 >nul",
         "goto retry",
         ":ok",
-        f'start "" "{target}"',
+        f'start "" /b "{target}"',
         "set h=0",
         ":health",
-        "ping -n 31 127.0.0.1 >nul",
+        f"ping -n {int(wait) + 1} 127.0.0.1 >nul",
         f"{check} && goto healthy",
         "set /a h+=1",
-        "if %h% lss 6 goto health",
+        f"if %h% lss {int(tries)} goto health",
         ":rollback",
         f'taskkill /IM "{image}" /F >nul 2>&1',
         "ping -n 3 127.0.0.1 >nul",
         f'copy /Y "{target}.bak" "{target}" >nul 2>&1',
         f'echo rolled back> "{marker}"',
-        f'start "" "{target}"',
+        f'start "" /b "{target}"',
         'del "%~f0" & exit',
         ":healthy",
         f'del "{new_exe}" >nul 2>&1',
         'del "%~f0" & exit',
         ":fail",
-        f'start "" "{target}"',
+        f'start "" /b "{target}"',
         'del "%~f0" & exit',
         "",
     ])
@@ -144,10 +171,8 @@ def install(info: Dict[str, Any]) -> None:
         status.update(state="installing", progress=100)
         target = Path(sys.executable)
         script = Path(tempfile.gettempdir()) / "qrprint_update.cmd"
-        script.write_text(swap_script(new_exe, target, info["version"]), encoding="utf-8")
-        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) \
-            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        subprocess.Popen(["cmd", "/c", str(script)], creationflags=flags, close_fds=True)
+        write_script(script, swap_script(new_exe, target, info["version"]))
+        launch_hidden(["cmd", "/c", str(script)])
         logger.info("Installing version %s; the app restarts in a few seconds", info["version"])
     except Exception as exc:
         logger.warning("Update failed: %s", exc)

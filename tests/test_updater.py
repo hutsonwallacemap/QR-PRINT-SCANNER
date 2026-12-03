@@ -27,7 +27,7 @@ def test_swap_script_keeps_backup_and_restarts(tmp_path):
     script = updater.swap_script(tmp_path / "QRPrintShop-99.exe", target, "99.0.0")
     assert f'taskkill /IM "{target.name}" /F' in script
     assert f'copy /Y "{target}" "{target}.bak"' in script
-    assert f'start "" "{target}"' in script and script.count("start \"\"") == 3      # new, rollback, copy failed
+    assert f'start "" /b "{target}"' in script and script.count("start \"\"") == 3   # new, rollback, copy failed; no window
     assert "timeout /t" not in script and "ping -n 31 127.0.0.1" in script               # waits work without a console
     assert "$j.version -eq '99.0.0'" in script and ":rollback" in script
     assert f'copy /Y "{target}.bak" "{target}"' in script and "failed-99.0.0" in script
@@ -88,3 +88,11 @@ def test_update_endpoint_and_auto_waits_for_customers(env, monkeypatch):
     assert env["db"].orders_with_status(open_states) == []
     updater.maybe_auto(env["ctx"])
     assert started == ["99.0.0"]
+
+
+def test_script_is_written_with_exact_line_ends(tmp_path):
+    """write_text turned CR LF into CR CR LF on Windows: cmd then saw a stray character on every line."""
+    p = tmp_path / "s.cmd"
+    updater.write_script(p, updater.swap_script(tmp_path / "n.exe", tmp_path / "QRPrintShop.exe", "9.9.9"))
+    data = p.read_bytes()
+    assert b"\r\r\n" not in data and data.count(b"\r\n") > 20
