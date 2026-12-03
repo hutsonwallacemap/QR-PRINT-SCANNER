@@ -13,6 +13,7 @@
     <div class="brand"><span class="mark"></span>QR Print Shop</div>
     <h1>Super admin</h1>
     <p class="muted" id="loginHelp">Sign in to see every shop.</p>
+    <input id="username" autocomplete="username" placeholder="Username (leave empty if you are the owner)">
     <input id="password" type="password" autocomplete="current-password" placeholder="Password" required>
     <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6-digit code" hidden>
     <div class="err" id="loginErr" hidden></div>
@@ -27,15 +28,24 @@
       <a href="#overview" data-view="overview">Overview</a>
       <a href="#shops" data-view="shops">Shops <span class="count" id="navShops"></span></a>
       <a href="#bills" data-view="bills">Bills <span class="count warn" id="navBills" hidden></span></a>
-      <a href="#settings" data-view="settings">Settings</a>
+      <a href="#activity" data-view="activity" data-min="staff">Activity</a>
+      <a href="#team" data-view="team" data-min="owner">Team</a>
+      <a href="#settings" data-view="settings" data-min="owner">Settings</a>
+      <a href="#account" data-view="account">My account</a>
     </nav>
+    <div class="whoami"><div id="meName"></div><div class="muted small" id="meRole"></div></div>
     <button class="btn ghost" id="logout">Sign out</button>
   </aside>
 
   <main class="main">
+    <div class="banner warn" id="twoStepBanner" hidden>2-step login is OFF. Anyone with the password can get in.
+      <a href="#account">Turn it on in My account</a> (takes 2 minutes).</div>
+
     <!-- OVERVIEW -->
     <section id="v-overview" class="view">
-      <header class="vh"><h2>Overview</h2><span class="muted" id="ovUpdated"></span></header>
+      <header class="vh"><h2>Overview</h2>
+        <div class="btnrow"><span class="muted" id="ovUpdated"></span>
+          <a class="btn sm" href="/api/super/export/orders.csv" download>Orders CSV (30 days)</a></div></header>
       <div class="kpis" id="kpis"></div>
       <div class="grid2">
         <div class="panel"><div class="ph"><h3>Orders · last 30 days</h3><span class="muted small">all shops</span></div><div id="chartOrders" class="chart"></div></div>
@@ -52,7 +62,9 @@
           <select id="shopFilter">
             <option value="">All</option><option value="online">Online now</option><option value="trial">Trial</option>
             <option value="active">Active</option><option value="due">Bill due / overdue</option><option value="suspended">Paused</option>
+            <option value="outdated">Old app version</option>
           </select>
+          <a class="btn" href="/api/super/export/shops.csv" download>CSV</a>
         </div>
       </header>
       <div class="panel flush"><div class="tablewrap"><table id="shopTable"></table></div></div>
@@ -86,7 +98,7 @@
               <option value="suspended">Pause now</option>
             </select></label>
           <label>Private notes<textarea id="pfNotes" rows="2" maxlength="2000"></textarea></label>
-          <div class="btnrow"><button class="btn primary">Save</button><span class="muted small" id="pfMsg"></span></div>
+          <div class="btnrow" data-min="staff"><button class="btn primary">Save</button><span class="muted small" id="pfMsg"></span></div>
         </form>
       </div>
       <div class="grid2">
@@ -95,17 +107,45 @@
       </div>
       <div class="panel flush"><div class="ph pad"><h3>Recent orders</h3><span class="muted small">no customer names or files ever leave the shop</span></div>
         <div class="tablewrap"><table id="sdOrders"></table></div></div>
-      <div class="danger"><button class="btn ghost bad" id="sdDelete">Remove this shop</button>
+      <div class="danger" data-min="owner"><button class="btn ghost bad" id="sdDelete">Remove this shop</button>
         <span class="muted small">For test installs. If the shop is still running, it re-registers as a new shop.</span></div>
     </section>
 
     <!-- BILLS -->
     <section id="v-bills" class="view" hidden>
       <header class="vh"><h2>Bills</h2>
-        <div class="filters"><select id="billFilter"><option value="due">Unpaid</option><option value="paid">Paid</option><option value="waived">Waived</option><option value="">All</option></select></div>
+        <div class="filters"><select id="billFilter"><option value="due">Unpaid</option><option value="paid">Paid</option><option value="waived">Waived</option><option value="">All</option></select>
+          <a class="btn" href="/api/super/export/bills.csv" download>CSV</a></div>
       </header>
       <div class="panel flush"><div class="tablewrap"><table id="billTable"></table></div></div>
-      <p class="muted small">Bills are created automatically for each finished month. Shops pay to your UPI ID; tap <b>Mark paid</b> when the money arrives.</p>
+      <p class="muted small">Bills are made automatically for each finished month. Shops pay to your UPI ID (or online, if set up);
+        tap <b>Mark paid</b> when UPI money arrives. <b>WhatsApp</b> / <b>SMS</b> open a ready reminder on your phone or PC: you press send.</p>
+    </section>
+
+    <!-- ACTIVITY -->
+    <section id="v-activity" class="view" hidden>
+      <header class="vh"><h2>Activity</h2><span class="muted small">Who signed in and what they changed (newest first)</span></header>
+      <div class="panel flush"><div class="tablewrap"><table id="auditTable"></table></div></div>
+    </section>
+
+    <!-- TEAM -->
+    <section id="v-team" class="view" hidden>
+      <header class="vh"><h2>Team</h2><span class="muted small">People who can open this panel. You are the owner.</span></header>
+      <div class="panel flush"><div class="tablewrap"><table id="teamTable"></table></div></div>
+      <form class="panel form narrow" id="teamForm">
+        <div class="ph"><h3>Add a person</h3></div>
+        <div class="row">
+          <label>Username<input id="tmUser" placeholder="e.g. ravi" autocomplete="off"></label>
+          <label>Name<input id="tmName" placeholder="Ravi Kumar"></label>
+          <label>Role<select id="tmRole"><option value="staff">Staff: shops and bills</option><option value="viewer">Viewer: look only</option></select></label>
+          <label>First password (10+ characters)<input id="tmPass" type="text" autocomplete="new-password"></label>
+        </div>
+        <div class="btnrow"><button class="btn primary">Add</button>
+          <span class="muted small">Give them the username and password in person. They should change it in My account.</span></div>
+      </form>
+      <div class="panel"><div class="ph"><h3>Roles</h3></div>
+        <p class="muted small" style="margin:0"><b>Owner</b>: everything. <b>Staff</b>: change shop plans, pause shops, mark/edit bills,
+          send reminders, see activity; not settings or team. <b>Viewer</b>: see everything, change nothing.</p></div>
     </section>
 
     <!-- SETTINGS -->
@@ -134,26 +174,94 @@
           <label>Due (days after month end)<input id="s_bill_due_days" type="number" min="0"></label>
           <label>Grace before orders pause (days)<input id="s_grace_days" type="number" min="0"></label>
         </div>
+        <div class="ph"><h3>On invoices</h3></div>
+        <div class="row">
+          <label>Your business name<input id="s_biz_name" placeholder="Your company name"></label>
+          <label>Phone<input id="s_biz_phone"></label>
+          <label>GSTIN (optional)<input id="s_biz_gstin"></label>
+        </div>
+        <label>Address<input id="s_biz_address"></label>
+        <div class="ph"><h3>Shop app updates</h3><span class="muted small" id="updHint"></span></div>
+        <div class="row">
+          <label>Newest version<input id="s_latest_version" placeholder="4.2.0"></label>
+          <label>Install by itself when the shop is idle
+            <select id="s_auto_update"><option value="0">No - shop owner presses Update</option><option value="1">Yes</option></select></label>
+        </div>
+        <label>Download link (https, the .exe)<input id="s_update_url" placeholder="https://github.com/.../releases/download/v4.2.0/QRPrintShop.exe"></label>
+        <label>SHA-256 of that .exe (64 letters/numbers; the app refuses a file that doesn't match)<input id="s_update_sha256"></label>
+        <label>What's new (shown to shops)<input id="s_update_notes" maxlength="300"></label>
         <div class="ph"><h3>Message to every shop</h3></div>
         <label>Shown on every shop's dashboard (leave empty for none)<textarea id="s_announcement" rows="2" maxlength="500"></textarea></label>
         <div class="btnrow"><button class="btn primary">Save settings</button><span class="muted small" id="setMsg"></span></div>
       </form>
       <div class="panel form narrow">
-        <div class="ph"><h3>2-step login for this panel</h3><span class="muted small" id="tsState"></span></div>
-        <p class="muted small" style="margin:0">Adds a 6-digit code from an authenticator app after your password.</p>
-        <div class="btnrow"><button class="btn" id="tsMake" type="button">Create a 2-step key</button></div>
-        <div id="tsBox" hidden>
-          <ol class="small" style="padding-left:1.2em;margin:0">
-            <li>Scan this QR with your authenticator app.</li>
-            <li>In your hosting settings (Cloudflare: Worker → Settings → Variables and Secrets) add the secret <b>SUPERADMIN_TOTP_SECRET</b> = the key below, then deploy.</li>
-            <li>From then on, sign-in asks for the 6-digit code.</li>
-          </ol>
-          <img id="tsQr" alt="2-step QR" style="width:180px;height:180px;background:#fff;border-radius:8px">
-          <code id="tsKey" style="overflow-wrap:anywhere"></code>
+        <div class="ph"><h3>Online bill payment (Razorpay)</h3></div>
+        <p class="muted small" style="margin:0">To let shops pay their bill online and have it marked paid automatically, add two secrets in
+          Cloudflare → Worker → Settings → Variables and Secrets: <b>PLATFORM_RAZORPAY_KEY_ID</b> and <b>PLATFORM_RAZORPAY_KEY_SECRET</b>
+          (from your own Razorpay account). Without them, shops pay by UPI and you mark bills paid.</p>
+        <div class="ph" style="margin-top:12px"><h3>Lock the panel to your network (optional)</h3></div>
+        <p class="muted small" style="margin:0">Add the secret <b>SUPER_ALLOWED_IPS</b> (your internet IP, comma-separated) and this panel
+          opens only from there. Stronger still: Cloudflare Zero Trust → Access (free up to 50 people) puts an email check in front of /super.</p>
+      </div>
+    </section>
+
+    <!-- MY ACCOUNT -->
+    <section id="v-account" class="view" hidden>
+      <header class="vh"><h2>My account</h2></header>
+      <div class="panel form narrow">
+        <div class="ph"><h3>2-step login</h3><span class="muted small" id="tsState"></span></div>
+        <p class="muted small" style="margin:0">After your password, ask for a 6-digit code from an authenticator app
+          (Google Authenticator, Microsoft Authenticator) on your phone.</p>
+        <div id="tsOff">
+          <div class="btnrow"><button class="btn primary" id="tsMake" type="button">Turn on 2-step login</button></div>
+          <div id="tsBox" hidden>
+            <ol class="small" style="padding-left:1.2em">
+              <li>Open the authenticator app on your phone and scan this QR (or type the key).</li>
+              <li>Type the 6-digit code it shows and press Confirm.</li>
+            </ol>
+            <img id="tsQr" alt="2-step QR" style="width:180px;height:180px;background:#fff;border-radius:8px">
+            <code id="tsKey" style="overflow-wrap:anywhere;display:block;margin:8px 0"></code>
+            <div class="btnrow"><input id="tsCode" inputmode="numeric" maxlength="6" placeholder="6-digit code" style="max-width:160px">
+              <button class="btn primary" type="button" id="tsConfirm">Confirm</button></div>
+          </div>
+        </div>
+        <div id="tsOn" hidden>
+          <p class="small" style="margin:0"><span class="pill active">On</span> A code is needed every time you sign in.</p>
+          <div class="btnrow" id="tsOffRow"><input id="tsPass" type="password" placeholder="Your password, to turn off" style="max-width:220px">
+            <button class="btn bad" type="button" id="tsTurnOff">Turn off</button></div>
+          <p class="muted small" id="tsCloudNote" hidden style="margin:0">Your 2-step key is set in Cloudflare (SUPERADMIN_TOTP_SECRET).</p>
+        </div>
+      </div>
+      <form class="panel form narrow" id="pwForm">
+        <div class="ph"><h3>Change my password</h3></div>
+        <p class="muted small" id="pwOwnerNote" style="margin:0" hidden>The owner's password is the Cloudflare secret
+          <b>SUPERADMIN_PASSWORD</b>. Changing it there signs everyone out at once.</p>
+        <div class="row" id="pwRow">
+          <label>Current password<input id="pwCur" type="password" autocomplete="current-password"></label>
+          <label>New password (10+ characters)<input id="pwNew" type="password" autocomplete="new-password"></label>
+        </div>
+        <div class="btnrow" id="pwBtn"><button class="btn primary">Change password</button></div>
+      </form>
+      <div class="panel form narrow">
+        <div class="ph"><h3>Sessions</h3></div>
+        <p class="muted small" style="margin:0">Signing out really ends a session; a copied cookie stops working too.</p>
+        <div class="btnrow">
+          <button class="btn" type="button" id="logoutAll">Sign out on all my devices</button>
+          <button class="btn bad" type="button" id="logoutEveryone" data-min="owner">Sign out everyone</button>
         </div>
       </div>
     </section>
   </main>
+</div>
+
+<div class="modal" id="editModal" hidden role="dialog" aria-modal="true" aria-labelledby="emTitle">
+  <form class="panel form" id="editForm">
+    <h3 id="emTitle">Change bill amount</h3>
+    <div class="muted small" id="emSub"></div>
+    <label>New amount (₹)<input id="emAmount" type="number" min="0" step="0.01" required></label>
+    <label>Why (shows on the invoice)<input id="emNote" maxlength="300" placeholder="e.g. Festival discount" required></label>
+    <div class="btnrow"><button class="btn primary">Save</button><button class="btn ghost" type="button" id="emCancel">Cancel</button></div>
+  </form>
 </div>
 <div class="toast" id="toast" hidden></div>
 <script src="/super-static/super.js"></script>

@@ -105,3 +105,11 @@ tr:last-child td { border-bottom: 0; }
   .side nav { display: flex; flex: 1 1 100%; overflow-x: auto; }
   .filters { width: 100%; } .filters input { flex: 1; width: auto; }
 }
+
+/* team, account, banners, bill edit */
+.whoami { font-size: .85rem; font-weight: 600; }
+.banner { padding: 10px 14px; border-radius: 10px; font-weight: 600; }
+.banner.warn { background: var(--warn-soft); color: var(--warn); }
+.modal { position: fixed; inset: 0; background: rgba(10,16,20,.45); display: grid; place-items: center; padding: 16px; z-index: 20; }
+.modal .panel { width: min(420px, 100%); }
+#teamTable select { width: auto; padding: 4px 8px; }

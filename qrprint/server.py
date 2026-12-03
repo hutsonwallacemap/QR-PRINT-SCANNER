@@ -498,6 +498,9 @@ def create_app(ctx: Ctx) -> FastAPI:
             "mobile": ctx.mobile_status(),
             "licence": orders.licence,
             "platform": {"url": s.registry_url, "status": ctx.cloud_status},
+            "update": {"offer": __import__("qrprint.updater", fromlist=["available"]).available(orders.licence),
+                       "status": __import__("qrprint.updater", fromlist=["status"]).status,
+                       "can_install": __import__("qrprint.updater", fromlist=["can_self_update"]).can_self_update()},
             "word_supported": documents.office_converter_available(),
             "security": {"totp": S.data.admin_totp_enabled, "virus_scan": S.data.virus_scan,
                          "virus_scanner": bool(antivirus.scanner()), "allow_file_view": S.data.allow_file_view},
@@ -745,6 +748,41 @@ def create_app(ctx: Ctx) -> FastAPI:
     def zoho_redirect_uri() -> str:
         return f"http://localhost:{PORT}/api/admin/zoho/callback"
 
+    @app.post("/api/admin/platform/bill-order")
+    def platform_bill_order(request: Request, body: Dict[str, Any]):
+        admin(request)
+        from . import cloud
+        try:
+            return cloud.bill_order(ctx, str(body.get("period", ""))[:7])
+        except RuntimeError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.post("/api/admin/platform/bill-paid")
+    def platform_bill_paid(request: Request, body: Dict[str, Any]):
+        admin(request)
+        from . import cloud
+        try:
+            r = cloud.bill_paid(ctx, str(body.get("period", ""))[:7], {k: str(body.get(k, ""))[:80] for k in
+                                ("razorpay_order_id", "razorpay_payment_id", "razorpay_signature")})
+        except RuntimeError as exc:
+            raise HTTPException(400, str(exc))
+        audit(request, "platform_bill_paid_online", detail=str(body.get("period", ""))[:7])
+        threading.Thread(target=sync_registry, args=(ctx,), daemon=True).start()
+        return r
+
+    @app.post("/api/admin/update")
+    def install_update(request: Request):
+        admin(request)
+        from . import updater
+        info = updater.available(orders.licence)
+        if not info:
+            raise HTTPException(400, "No newer version is offered right now.")
+        if not updater.can_self_update():
+            raise HTTPException(400, "Updates install only in the QRPrintShop.exe app.")
+        audit(request, "app_update", detail=info["version"])
+        updater.start(info)
+        return {"ok": True, "version": info["version"]}
+
     @app.post("/api/admin/zoho/connect")
     def zoho_connect(request: Request):
         """Step 1 of 'Connect Zoho': the Zoho page where the shop owner allows access."""
@@ -989,6 +1027,12 @@ def sync_registry(ctx: Ctx) -> None:
             ctx.dns_checked_url = url
         err = cloud.sync(ctx, url)
         ctx.cloud_status = "ok" if not err else err
+        if not err:
+            from . import updater
+            try:
+                updater.maybe_auto(ctx)
+            except Exception:
+                logger.exception("auto update check failed")
         if url:
             ctx.registry_status = "ok" if not err else f"error: {err}"
         if err and err != "not configured":
